@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, WeightedRandomSampler
 
 from robust_gcf.core.schemas import TargetSpec
 from robust_gcf.data.preprocessing import to_float_chw
@@ -400,6 +400,26 @@ def target_frame(cache, target: TargetSpec) -> pd.DataFrame:
     if cache.manifest.dataset != target.dataset:
         raise ValueError(f"target {target.name} is for {target.dataset}, cache is {cache.manifest.dataset}")
     return binary_labels(cache.index, target, cache.manifest.label_columns)
+
+
+def balanced_sampler(labels: Sequence[int], seed: int = 0,
+                     num_samples: Optional[int] = None) -> WeightedRandomSampler:
+    """Seeded class-balanced sampler: each class is drawn with equal probability.
+
+    Weights are 1 / class count, drawn with replacement; one "epoch" is `num_samples`
+    draws (default: len(labels)). Plain torch, so Lightning and non-Lightning training
+    loops (COIN, HAVE, REVISE) get identical balancing for the same seed. Use it as
+    `DataLoader(ds, batch_size=..., sampler=balanced_sampler(ds.labels, seed))`.
+    """
+    y = np.asarray(labels, dtype=np.int64)
+    counts = np.bincount(y, minlength=2)
+    if len(counts) != 2 or (counts == 0).any():
+        raise ValueError(f"balanced_sampler needs both classes, got counts {counts.tolist()}")
+    w = 1.0 / counts[y]
+    g = torch.Generator().manual_seed(int(seed))
+    return WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double),
+                                 len(y) if num_samples is None else int(num_samples),
+                                 replacement=True, generator=g)
 
 
 def stratified_subsample(labels: np.ndarray, fraction: float, seed: int) -> np.ndarray:

@@ -6,9 +6,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-import numpy as np
-import torch
-from torch.utils.data import DataLoader, WeightedRandomSampler
+from torch.utils.data import DataLoader
 
 try:
     import lightning.pytorch as pl
@@ -16,7 +14,7 @@ except ImportError:  # pragma: no cover
     import pytorch_lightning as pl
 
 from robust_gcf.core.schemas import TargetSpec
-from robust_gcf.data.datasets import make_split_dataset, ImageCache
+from robust_gcf.data.datasets import ImageCache, balanced_sampler, make_split_dataset
 from robust_gcf.data.preprocessing import train_transform
 
 
@@ -75,11 +73,7 @@ class BinaryTargetDataModule(pl.LightningDataModule):
         if not train:
             return DataLoader(ds, batch_size=self.eval_batch_size, shuffle=False, **kw)
         if self.balance == "sampler":
-            y = ds.labels
-            w = 1.0 / np.bincount(y, minlength=2)[y]
-            g = torch.Generator().manual_seed(self.sampler_seed)
-            sampler = WeightedRandomSampler(torch.as_tensor(w, dtype=torch.double), len(y),
-                                            replacement=True, generator=g)
+            sampler = balanced_sampler(ds.labels, self.sampler_seed)
             return DataLoader(ds, batch_size=self.batch_size, sampler=sampler, drop_last=True, **kw)
         return DataLoader(ds, batch_size=self.batch_size, shuffle=True, drop_last=True, **kw)
 

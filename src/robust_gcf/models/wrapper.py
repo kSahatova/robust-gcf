@@ -8,6 +8,9 @@ for white-box methods (gradients w.r.t. x), black-box methods, and evaluation.
 """
 from __future__ import annotations
 
+import math
+from typing import Optional
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -71,6 +74,37 @@ class FromMinusOneOne(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.model((x + 1.0) * 0.5)
+
+
+class ThresholdCentered(nn.Module):
+    """Shift the logit so the stored decision threshold sits at logit 0 (p = 0.5).
+
+        z' = z - log(t / (1 - t)),  so  sigmoid(z') >= 0.5  <=>  sigmoid(z) >= t
+
+    CF methods decide the class with argmax / `z > 0` / `p > 0.5`, i.e. implicitly at
+    t = 0.5. Wrapping makes that decision match `ClassifierWrapper.threshold` without
+    touching the method code. For t = 0.5 the shift is 0 (no-op).
+
+    Probability targets inside a method (e.g. "p(target) >= 0.9") then refer to the
+    centered probability. Validity is still judged with the stored threshold on the
+    raw classifier (`ClassifierWrapper.predict`).
+
+    Compose as `TwoClassLogits(FromMinusOneOne(ThresholdCentered(m)))`. The order relative
+    to `FromMinusOneOne` does not matter, but `TwoClassLogits` must be outermost: applied
+    to its (B, 2) output the shift hits both columns and has no effect.
+    """
+
+    def __init__(self, model: nn.Module, threshold: Optional[float] = None):
+        super().__init__()
+        self.model = model
+        t = float(getattr(model, "threshold", 0.5) if threshold is None else threshold)
+        if not 0.0 < t < 1.0:
+            raise ValueError(f"threshold must be in (0, 1), got {t}")
+        self.threshold = t
+        self.shift = math.log(t / (1.0 - t))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.model(x) - self.shift
 
 
 class TwoClassLogits(nn.Module):
