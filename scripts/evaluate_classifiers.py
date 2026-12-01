@@ -29,13 +29,13 @@ import torch
 from torch.utils.data import DataLoader
 
 from robust_gcf.core.paths import cache_dir
+from robust_gcf.core.task import cache_crop
 from robust_gcf.data.datasets import ImageCache, make_split_dataset
 from robust_gcf.models import load_classifier
 from robust_gcf.models.checkpoint import META_FILE, MODEL_FILE
 from robust_gcf.training.lit_classifier import binary_metrics
 
 DEFAULT_TASKS = ["celeba_smiling", "celeba_young", "chestmnist_effusion"]
-DEFAULT_CROP = {"celeba": "center", "chestmnist": "none"}  # fallback if config.yaml is missing
 
 
 def find_classifiers(outputs_root: Path, tasks, variants):
@@ -48,20 +48,6 @@ def find_classifiers(outputs_root: Path, tasks, variants):
             found.append(d)
     return found
 
-
-def cache_crop(clf_dir: Path, dataset: str) -> str:
-    """Crop the classifier was trained with, from its resolved config.yaml."""
-    cfg = clf_dir / "config.yaml"
-    if cfg.exists():
-        try:
-            import yaml
-
-            crop = (yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}).get("dataset", {}).get("crop")
-            if crop:
-                return str(crop)
-        except ImportError:
-            pass
-    return DEFAULT_CROP[dataset]
 
 
 def fast_auroc(p: np.ndarray, y: np.ndarray) -> float:

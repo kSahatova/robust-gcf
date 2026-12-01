@@ -76,6 +76,22 @@ class FromMinusOneOne(nn.Module):
         return self.model((x + 1.0) * 0.5)
 
 
+class TwoClassLogits(nn.Module):
+    """(B,) logit z -> (B, 2) logits [0, z]: softmax(...)[:, 1] == sigmoid(z) exactly.
+
+    Column 1 is the positive (CF source) class, column 0 the negative (CF target) class.
+    """
+
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = self.model(x)
+        return torch.stack([torch.zeros_like(z), z], dim=1)
+
+
+
 class ThresholdCentered(nn.Module):
     """Shift the logit so the stored decision threshold sits at logit 0 (p = 0.5).
 
@@ -105,18 +121,3 @@ class ThresholdCentered(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.model(x) - self.shift
-
-
-class TwoClassLogits(nn.Module):
-    """(B,) logit z -> (B, 2) logits [0, z]: softmax(...)[:, 1] == sigmoid(z) exactly.
-
-    Column 1 is the positive (CF source) class, column 0 the negative (CF target) class.
-    """
-
-    def __init__(self, model: nn.Module):
-        super().__init__()
-        self.model = model
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        z = self.model(x)
-        return torch.stack([torch.zeros_like(z), z], dim=1)

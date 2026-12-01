@@ -1,0 +1,9 @@
+# AutoencoderKL with a coarser latent: 128 px -> 16 x 8 x 8. Smaller latent space for REVISE's
+# per-image optimisation (edits more global), at some cost in sharpness.
+name: kl_f16
+block_out_channels: [128, 128, 256, 512, 512]
+layers_per_block: 2
+latent_channels: 16
+norm_num_groups: 32
+pretrained: null
+pretrained_subfolder: null

@@ -35,12 +35,12 @@ except ImportError:  # pragma: no cover
 
 from robust_gcf.core.paths import classifier_dir
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
-from robust_gcf.data.lit_datamodule import BinaryTargetDataModule
-from robust_gcf.data.explore import load_dataset
+from robust_gcf.training.lit_datamodule import BinaryTargetDataModule
+from robust_gcf.data.datasets import load_dataset
 from robust_gcf.models import build_classifier, save_classifier
 from robust_gcf.models.checkpoint import MODEL_FILE
 from robust_gcf.training.lit_classifier import LitClassifier, binary_metrics
-from robust_gcf.training.utils import choose_threshold
+from robust_gcf.training.utils import choose_threshold, trainer_precision
 
 
 def build_preprocess(cfg: DictConfig) -> PreprocessSpec:
@@ -52,13 +52,6 @@ def build_preprocess(cfg: DictConfig) -> PreprocessSpec:
     if cfg.model.get("std") is not None:
         changes["std"] = tuple(cfg.model.std)
     return pre.replace(**changes)
-
-
-def _precision(cfg: DictConfig) -> str:
-    if cfg.train.precision != "auto":
-        return str(cfg.train.precision)
-    gpu = torch.cuda.is_available() and cfg.train.accelerator in ("auto", "gpu", "cuda")
-    return "16-mixed" if gpu else "32-true"
 
 
 def _threshold_method(cfg: DictConfig, target: TargetSpec) -> str:
@@ -121,9 +114,10 @@ def train(cfg: DictConfig) -> Path:
                            mode="max", save_top_k=1, enable_version_counter=False)
     stop = EarlyStopping(monitor=cfg.train.monitor, mode="max",
                          patience=int(cfg.train.early_stopping_patience))
+    precision = trainer_precision(cfg.train.precision, cfg.train.accelerator)
     trainer = pl.Trainer(
         max_epochs=int(cfg.train.max_epochs), accelerator=cfg.train.accelerator,
-        devices=cfg.train.devices, precision=_precision(cfg), deterministic=cfg.train.deterministic,
+        devices=cfg.train.devices, precision=precision, deterministic=cfg.train.deterministic,
         gradient_clip_val=cfg.train.gradient_clip_val, callbacks=[ckpt, stop],
         logger=CSVLogger(save_dir=str(out), name="logs", version=""),
         limit_train_batches=cfg.train.limit_train_batches,
@@ -152,7 +146,7 @@ def train(cfg: DictConfig) -> Path:
         "epochs_run": epochs_run,
         "best_epoch_val_auroc": None if best_score is None else float(best_score),
         "train_n_neg": n_neg, "train_n_pos": n_pos,
-        "pos_weight": pos_weight, "precision": _precision(cfg),
+        "pos_weight": pos_weight, "precision": precision,
     }
     metrics = _clean({"threshold": threshold, "threshold_method": method,
                       "val": val_metrics, "test": test_metrics, "training": summary})

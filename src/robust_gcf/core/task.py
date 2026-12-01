@@ -14,14 +14,13 @@ from typing import Optional
 import torch
 from torch import nn
 
-from robust_gcf.core.paths import cache_dir
+from robust_gcf.core.paths import DEFAULT_CROP, cache_dir
 from robust_gcf.core.schemas import TargetSpec
 from robust_gcf.data.datasets import ImageCache
 from robust_gcf.models import (ClassifierWrapper, FromMinusOneOne, ThresholdCentered,
                                TwoClassLogits, load_classifier)
 from robust_gcf.models.checkpoint import META_FILE, MODEL_FILE
 
-DEFAULT_CROP = {"celeba": "center", "chestmnist": "none"}  # fallback if config.yaml is missing
 VALUE_RANGES = ("01", "-11")
 
 
@@ -29,7 +28,9 @@ def default_data_root() -> Path:
     return Path(os.environ.get("ROBUST_GCF_DATA", "data"))
 
 
-def _cache_crop(clf_dir: Path, dataset: str) -> str:
+def cache_crop(clf_dir: Path, dataset: str) -> str:
+    """Crop the classifier was trained with, from its resolved config.yaml
+    (DEFAULT_CROP if the file or the key is missing)."""
     cfg = clf_dir / "config.yaml"
     if cfg.exists():
         try:
@@ -111,7 +112,7 @@ def load_task(task: str, outputs_root="outputs", data_root=None, variant: str = 
     return TaskContext(target=meta.target, classifier_dir=d,
                        data_root=Path(data_root) if data_root else default_data_root(),
                        outputs_root=outputs_root, variant=variant,
-                       crop=_cache_crop(d, meta.target.dataset),
+                       crop=cache_crop(d, meta.target.dataset),
                        resolution=int(meta.cache_resolution), threshold=float(meta.threshold))
 
 

@@ -4,6 +4,7 @@ Except `core.task` (TaskContext, load_task), which loads M0 and needs torch. It 
 here, so `import robust_gcf.core` stays torch-free; import it as `robust_gcf.core.task`.
 """
 from robust_gcf.core.schemas import (  # noqa: F401
+    AutoencoderMeta,
     CacheManifest,
     CFRecord,
     ClassifierMeta,

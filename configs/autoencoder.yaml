@@ -1,0 +1,21 @@
+# Image VAE (diffusers AutoencoderKL) for latent CF methods (REVISE): one per dataset, shared by
+# the dataset's tasks. Entry point: scripts/train_autoencoder.py
+defaults:
+  - dataset: celeba
+  - autoencoder: kl_f8      # kl_f8 | kl_f16
+  - train: autoencoder
+  - _self_
+
+paths:
+  data_root: ${oc.env:ROBUST_GCF_DATA,${hydra:runtime.cwd}/data}
+  outputs_root: ${hydra:runtime.cwd}/outputs
+
+seed: 0
+epochs: null                # shortcut for train.max_epochs
+
+hydra:
+  run:
+    dir: outputs/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: outputs/hydra/multirun/${now:%Y-%m-%d_%H-%M-%S}
+    subdir: ${hydra.job.num}

@@ -1,12 +1,13 @@
-"""Dataset exploration: load a dataset, show both classes (cached, optionally also
-DiME-transformed: default on for CelebA, off for ChestMNIST; `dime_transform=` /
-`--[no-]dime_transform`),
-and compute the statistics classifier training needs.
+"""Dataset exploration: show both classes (cached images, and for CelebA also with DiME's
+training augmentation; `dime_transform=` / `--[no-]dime_transform`), and compute the
+statistics classifier training needs.
 
 Notebook:
     from robust_gcf.data import explore
-    cache  = explore.load_dataset("celeba", raw_root="data/raw/celeba", data_root="data")
-    target = explore.load_target("celeba_smiling")
+    from robust_gcf.data.datasets import load_dataset
+    from robust_gcf.data.targets import load_target
+    cache  = load_dataset("celeba", raw_root="data/raw/celeba", data_root="data")
+    target = load_target("celeba_smiling")
     fig    = explore.show_examples(cache, target, n_per_class=4)
     stats  = explore.compute_stats(cache, target)
 
@@ -21,67 +22,15 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Dict, Optional
 
 import numpy as np
 import torch
 
-from robust_gcf.core.paths import cache_dir
 from robust_gcf.core.schemas import PreprocessSpec, TargetSpec
-from robust_gcf.data.datasets import target_frame, ImageCache, build_cache
-from robust_gcf.data.preprocessing import dime_celeba_augmentation, to_float_chw, to_minus_one_one
-from robust_gcf.data.datasets import get_reader
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_CROP = {"celeba": "center", "chestmnist": "none"}
-
-
-# ------------------------------------------------------------------------- loading
-
-
-def load_dataset(dataset: str, raw_root, data_root="data", resolution: int = 128,
-                 crop: Optional[str] = None, download: bool = False,
-                 num_workers: int = 8, overwrite: bool = False) -> ImageCache:
-    """Open the cache for `dataset`, building it from the raw files on first use."""
-    crop = crop or DEFAULT_CROP[dataset]
-    path = cache_dir(data_root, dataset, resolution, crop)
-    if (path / "manifest.json").exists() and not overwrite:
-        return ImageCache(path)
-    kwargs = {"size": resolution, "download_if_missing": download} if dataset == "chestmnist" else {}
-    reader = get_reader(dataset, raw_root, **kwargs)
-    return build_cache(reader, path, resolution, crop, num_workers=num_workers, overwrite=overwrite)
-
-
-def load_target(name_or_path) -> TargetSpec:
-    """TargetSpec of a task: configs/task/<name>.yaml (its `target:` block), or a .yaml path
-    to a task file or to a bare TargetSpec mapping. Reads the file directly, without Hydra."""
-    import yaml
-
-    p = Path(name_or_path)
-    if p.suffix not in (".yaml", ".yml"):
-        p = REPO_ROOT / "configs" / "task" / f"{name_or_path}.yaml"
-    cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
-    return TargetSpec.from_dict(cfg["target"] if "target" in cfg else cfg)
-
-
-# ---------------------------------------------------------------- DiME transforms
-
-
-def dime_transform(dataset: str, train: bool = True) -> Callable[[torch.Tensor], torch.Tensor]:
-    """DiME's CelebADataset transform applied to a cached [0,1] image; returns [-1, 1].
-
-    The deterministic part (Resize -> CenterCrop) is already in the cache, so this adds
-      train=True : RandomHorizontalFlip + RandomResizedCrop(scale=(0.95, 1)), then Normalize(0.5, 0.5)
-      train=False: Normalize(0.5, 0.5) only
-    ChestMNIST: DiME has no ChestMNIST pipeline; per the setup there is no augmentation, so
-    only the [-1, 1] normalization is applied.
-    """
-    aug = dime_celeba_augmentation() if (train and dataset == "celeba") else None
-
-    def apply(x: torch.Tensor) -> torch.Tensor:
-        return to_minus_one_one(aug(x) if aug is not None else x)
-
-    return apply
+from robust_gcf.data.datasets import ImageCache, load_dataset, target_frame
+from robust_gcf.data.preprocessing import dime_celeba_augmentation, to_float_chw
+from robust_gcf.data.targets import load_target
 
 
 # ------------------------------------------------------------------ visualization
@@ -111,30 +60,18 @@ def _imshow(ax, x: torch.Tensor) -> None:
     ax.set_yticks([])
 
 
-DIME_DEFAULT = {"celeba": True, "chestmnist": False}
-_make_dime_transform = dime_transform  # the `dime_transform` argument below shadows the function
-
-
 def show_examples(cache: ImageCache, target: TargetSpec, n_per_class: int = 4,
-                  split: str = "train", seed: int = 0, dime_transform: Optional[bool] = None,
-                  transform: Optional[Callable] = None,
-                  transform_name: str = "DiME train transform"):
-    """Grid of example images per class: the cached image, optionally with a transformed copy.
+                  split: str = "train", seed: int = 0, dime_transform: Optional[bool] = None):
+    """Grid of example images per class: the cached image, optionally with a second row
+    showing DiME's training augmentation (flip + RandomResizedCrop(scale=(0.95, 1))).
 
-    dime_transform: show a second row per class with the transform applied.
-          None (default) -> per dataset: on for CelebA, off for ChestMNIST (DiME has no
-          ChestMNIST pipeline and the setup uses no augmentation there).
-    transform: maps [0,1] -> [-1,1]; default `dime_transform(dataset, train=True)` (the module
-          function). Passing one implies dime_transform=True unless dime_transform=False is
-          given. Transformed images are mapped back to [0,1] for display.
+    dime_transform: None (default) -> on for CelebA, off for ChestMNIST. DiME has no ChestMNIST
+          pipeline and the setup uses no augmentation there, so its second row repeats the image.
     """
     import matplotlib.pyplot as plt
 
-    show_dime = dime_transform
-    if show_dime is None:
-        show_dime = transform is not None or DIME_DEFAULT.get(target.dataset, False)
-    if show_dime and transform is None:
-        transform = _make_dime_transform(target.dataset, train=True)
+    aug = dime_celeba_augmentation(cache.manifest.resolution) if target.dataset == "celeba" else None
+    show_dime = aug is not None if dime_transform is None else dime_transform
     rows_per_class = 2 if show_dime else 1
 
     examples = sample_examples(cache, target, n_per_class, split, seed)
@@ -158,10 +95,10 @@ def show_examples(cache: ImageCache, target: TargetSpec, n_per_class: int = 4,
                 _imshow(cells[0], x)
                 cells[0].set_title(str(cache.index.at[ci, "image_id"]), fontsize=7)
                 if show_dime:
-                    _imshow(cells[1], (transform(x) + 1.0) / 2.0)
+                    _imshow(cells[1], aug(x) if aug is not None else x)
             axes[r0, 0].set_ylabel(f"{names[label]} (y={label})\ncached", fontsize=8)
             if show_dime:
-                axes[r0 + 1, 0].set_ylabel(f"{names[label]}\n{transform_name}", fontsize=8)
+                axes[r0 + 1, 0].set_ylabel(f"{names[label]}\nDiME train aug.", fontsize=8)
     finally:
         torch.random.set_rng_state(gen_state)
     fig.suptitle(f"{target.name}: {split} split, {cache.manifest.resolution}px "

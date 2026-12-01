@@ -1,6 +1,6 @@
 # Classifier training (scripts/train_classifier.py). Setup: ImageNet init, mixed precision,
 # early stopping on validation AUROC. One max_epochs for all tasks (setup: ~5 CelebA / ~10 ChestMNIST);
-# per run: `epochs=10` (shortcut in config.yaml) or train.max_epochs=10.
+# per run: `epochs=10` (shortcut in classifier.yaml) or train.max_epochs=10.
 max_epochs: 5
 batch_size: 64
 eval_batch_size: 128

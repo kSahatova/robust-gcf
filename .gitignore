@@ -6,6 +6,5 @@ venv-*/
 /data/
 /log/
 /outputs/
-/tests/
 /build/
 .claude/

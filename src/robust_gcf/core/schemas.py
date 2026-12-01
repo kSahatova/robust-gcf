@@ -145,6 +145,26 @@ class ClassifierMeta(Schema):
     format_version: int = 1
 
 
+class AutoencoderMeta(Schema):
+    """Stored next to every image VAE (diffusers AutoencoderKL; meta.json). One autoencoder per dataset,
+    shared by its tasks (e.g. REVISE's VAE for celeba_smiling and celeba_young)."""
+
+    name: str                      # config name, e.g. kl_f8
+    dataset: DatasetName
+    channels: int                  # image channels the autoencoder takes and returns
+    cache_resolution: int
+    crop: str
+    latent_shape: List[int]        # (C, h, w) of `Autoencoder.encode` for one image
+    value_range: str = "01"        # encode/decode exchange images in [0, 1]
+    pretrained: Optional[str] = None
+    train_splits: List[str] = ["train"]
+    seed: int = 0
+    loss: Dict[str, Any] = {}      # loss weights the model was trained with
+    metrics: Dict[str, float] = {}
+    lib_versions: Dict[str, str] = {}
+    format_version: int = 1
+
+
 # ------------------------------------------------------------- evaluation / CF files
 
 
@@ -202,3 +222,4 @@ class CFRecord(Schema):
     p_cf: float
     runtime_s: Optional[float] = None
     extras: Dict[str, Any] = {}
+

@@ -1,12 +1,15 @@
 """Attribute/finding -> binary label policies (positive = CF source class = 1)."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 
 from robust_gcf.core.schemas import TargetSpec
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def binary_labels(index: pd.DataFrame, target: TargetSpec,
@@ -40,3 +43,15 @@ def class_counts(frame: pd.DataFrame) -> dict:
         n1 = int(g["label"].sum())
         out[str(split)] = {"neg": len(g) - n1, "pos": n1, "pos_frac": n1 / max(len(g), 1)}
     return out
+
+
+def load_target(name_or_path) -> TargetSpec:
+    """TargetSpec of a task: configs/task/<name>.yaml (its `target:` block), or a .yaml path
+    to a task file or to a bare TargetSpec mapping. Reads the file directly, without Hydra."""
+    import yaml
+
+    p = Path(name_or_path)
+    if p.suffix not in (".yaml", ".yml"):
+        p = REPO_ROOT / "configs" / "task" / f"{name_or_path}.yaml"
+    cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return TargetSpec.from_dict(cfg["target"] if "target" in cfg else cfg)
