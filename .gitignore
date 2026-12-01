@@ -8,3 +8,4 @@ venv-*/
 /outputs/
 /tests/
 /build/
+.claude/

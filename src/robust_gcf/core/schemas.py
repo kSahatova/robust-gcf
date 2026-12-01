@@ -162,6 +162,31 @@ class EvalItem(Schema):
     perturbation_seed: Optional[int] = None
 
 
+class EvalSetSpec(Schema):
+    """outputs/evalsets/{dataset}/{target}/evalset.json: how the evaluation set was selected.
+
+    Selection: test-split images with label 1 that M0 predicts positive (p >= threshold) with
+    *centered* confidence sigmoid(z - log(t / (1 - t))) >= min_confidence, i.e. measured
+    relative to the stored decision threshold (see ThresholdCentered). Then `n` of them are
+    drawn at random with `seed`. Written last; its presence marks a complete evaluation set.
+    """
+
+    dataset: DatasetName
+    target: str
+    split: SplitName = "test"
+    n: int
+    min_confidence: float
+    confidence: Literal["centered"] = "centered"
+    seed: int
+    classifier_variant: str = "m0"
+    classifier_threshold: float
+    n_positive: int  # label-1 images in the split
+    n_candidates: int  # of those, passing the prediction + confidence rule
+    cache_resolution: int
+    crop: str
+    format_version: int = 1
+
+
 class CFRecord(Schema):
     """One row of outputs/cfs/{method}/{dataset}/{target}/meta.parquet (draft)."""
 
