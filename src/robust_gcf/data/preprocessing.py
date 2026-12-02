@@ -50,6 +50,11 @@ def to_minus_one_one(x):
     return x * 2.0 - 1.0
 
 
+def from_minus_one_one(x):
+    """[-1, 1] -> [0, 1], the inverse of `to_minus_one_one`."""
+    return (x + 1.0) * 0.5
+
+
 def dime_celeba_augmentation(size: int, random_flip: bool = True, random_crop: bool = True,
                              crop_scale=(0.95, 1.0)):
     """Random part of DiME's CelebADataset transform, applied to the cached (center-cropped) image.

@@ -67,6 +67,16 @@ def _score(model, cache, cache_indices, batch_size: int, num_workers: int, devic
     return torch.cat([model(b["image"].to(device)).float().cpu() for b in loader]).numpy()
 
 
+def score_positives(ctx, split: str, batch_size: int = 256, num_workers: int = 4, device=None):
+    """(rows, logits) of the label-1 images of a split: the candidates for `select_evalset`."""
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    cache = ctx.cache()
+    f = target_frame(cache, ctx.target)
+    f = f[(f["split"] == split) & (f["label"] == 1)].reset_index(drop=True)
+    logits = _score(ctx.classifier(device), cache, f["cache_index"].to_numpy(), batch_size, num_workers, device)
+    return f, logits
+
+
 def build_evalset(ctx, n: int = 100, min_confidence: float = 0.7, seed: int = 0,
                   split: str = "test", batch_size: int = 256, num_workers: int = 4,
                   device=None, overwrite: bool = False) -> Path:
@@ -75,12 +85,8 @@ def build_evalset(ctx, n: int = 100, min_confidence: float = 0.7, seed: int = 0,
     if (out / SPEC).exists() and not overwrite:
         raise FileExistsError(f"{out} already holds an evaluation set; it is fixed once "
                               f"(pass overwrite=True only before any CF has been generated)")
-    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     cache = ctx.cache()
-    f = target_frame(cache, ctx.target)
-    f = f[(f["split"] == split) & (f["label"] == 1)].reset_index(drop=True)  # only positives can qualify
-    model = ctx.classifier(device)
-    logits = _score(model, cache, f["cache_index"].to_numpy(), batch_size, num_workers, device)
+    f, logits = score_positives(ctx, split, batch_size, num_workers, device)
     sel, n_cand = select_evalset(f, logits, ctx.threshold, n, min_confidence, seed)
 
     rows = [EvalItem(eval_id=int(r.eval_id), cache_index=int(r.cache_index), image_id=str(r.image_id),

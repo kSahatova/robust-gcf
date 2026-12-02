@@ -24,6 +24,8 @@ Contract:
 """
 from __future__ import annotations
 
+import importlib
+import importlib.util
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -51,3 +53,18 @@ class CFMethod(ABC):
         """Hyperparameters recorded in run.json. Override to add more."""
         return {k: v for k, v in vars(self).items()
                 if not k.startswith("_") and isinstance(v, (int, float, str, bool, type(None)))}
+
+
+def load_method(name: str) -> CFMethod:
+    """The method in cf_methods/{name}/wrapper.py, which must define `build_method() -> CFMethod`.
+
+    The repository root must be importable (run from it, or add it to sys.path).
+    """
+    module_name = f"cf_methods.{name}.wrapper"
+    try:
+        found = importlib.util.find_spec(module_name) is not None
+    except ModuleNotFoundError:  # no folder cf_methods/{name}
+        found = False
+    if not found:
+        raise FileNotFoundError(f"cf_methods/{name}/wrapper.py does not exist")
+    return importlib.import_module(module_name).build_method()
