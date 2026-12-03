@@ -208,15 +208,13 @@ class EvalSetSpec(Schema):
 
 
 class CFRecord(Schema):
-    """One row of outputs/cfs/{method}/{dataset}/{target}/meta.parquet (draft)."""
+    """One row of outputs/cfs/{dataset}/{target}/{inputs}/{method}/meta.parquet."""
 
     method: str
     dataset: DatasetName
     target: str
+    inputs: str = "clean"  # input set: the evaluation set or a perturbed copy of it
     eval_id: int
-    perturbation_id: int = 0
-    classifier_variant: str = "m0"
-    run_seed: int = 0  # generation seed (DiME needs >= 2)
     success: bool
     p_factual: float
     p_cf: float

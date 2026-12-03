@@ -26,6 +26,17 @@ python cf_methods/gcd/convert_checkpoint.py data/pretrained/gcd/celeba128_autoen
 From the repository root, once per task:
 
 ```
-python -m cf_methods.gcd.find_direction --task celeba_smiling
-python scripts/check_cfs.py --method gcd --task celeba_smiling --generate --max-images 8
+python -m cf_methods.gcd.find_direction --task celeba_smiling --render-steps 20
+python scripts/generate_cfs.py --method gcd --task celeba_smiling --max-images 8 \
+    --method-config render_steps=20 n_step_sizes=32
+python scripts/evaluate_cfs.py --task celeba_smiling --methods gcd
 ```
+
+`find_direction` keeps the direction of the last iteration and reports, without choosing anything,
+how it does on 16 other validation images (`direction.json`, key `validation`).
+`--reuse-search --overwrite` takes the directions from an existing `search.pt` and only repeats
+that check, without a new search.
+
+The paper's line search picks the step with the lowest `logit + LPIPS`. With M0's logits, that is
+usually near the largest step (3), well past the first flip. Each image's `smallest_flip_step` is
+stored in the extras of `meta.parquet`, so the minimal counterfactual can be measured too.

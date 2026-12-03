@@ -1,4 +1,4 @@
-"""The CF runner on a tiny synthetic CelebA task with an untrained classifier."""
+"""Generating and evaluating CFs on a tiny synthetic CelebA task with an untrained classifier."""
 import json
 from dataclasses import replace
 
@@ -7,8 +7,7 @@ import pandas as pd
 import pytest
 import torch
 
-from robust_gcf.cf import CFMethod, generate_cfs, load_method
-from robust_gcf.cf.check import check_run, summarize
+from robust_gcf.cf import CFMethod, cf_dir, evaluate_cfs, generate_cfs, load_cfs, load_method, summarize
 from robust_gcf.core.paths import cache_dir, classifier_dir
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.core.task import load_task
@@ -42,7 +41,7 @@ def ctx(celeba_root, tmp_path):
 class Identity(CFMethod):
     name = "identity"
 
-    def generate_batch(self, x, seed):
+    def generate_batch(self, x):
         return x
 
 
@@ -51,34 +50,34 @@ class SmallMinusOneOne(CFMethod):
     name = "small"
     value_range, two_class, resolution = "-11", True, 32
 
-    def generate_batch(self, x, seed):
+    def generate_batch(self, x):
         self._input_min, self._input_shape = x.min().item(), tuple(x.shape)
         self._logits_shape = tuple(self.classifier(x).shape)
-        return x, [{"noise": torch.rand(()).item(), "seed": seed} for _ in x]
+        return x, [{"noise": torch.rand(()).item()} for _ in x]
 
 
 def test_identity_returns_the_factuals(ctx):
     out = generate_cfs(Identity(), ctx, batch_size=3, device="cpu")  # last batch is smaller
+    assert out == ctx.outputs_root / "cfs" / "celeba" / SMILING.name / "clean" / "identity"
     cfs, meta = np.load(out / "cfs.npy"), pd.read_parquet(out / "meta.parquet")
     assert np.array_equal(cfs, load_evalset(ctx).tensor().numpy())
     assert meta["eval_id"].tolist() == list(range(N_IMAGES))
     assert np.allclose(meta["p_cf"], meta["p_factual"]) and not meta["success"].any()
-    assert json.loads((out / "run.json").read_text())["validity"] == 0.0
+    assert json.loads((out / "config.json").read_text())["validity"] == 0.0
     with pytest.raises(FileExistsError):
         generate_cfs(Identity(), ctx, device="cpu")
 
 
 def test_method_conventions_and_seeding(ctx):
     method = SmallMinusOneOne()
-    out = generate_cfs(method, ctx, run_seed=1, batch_size=2, device="cpu")
+    out = generate_cfs(method, ctx, seed=1, batch_size=2, device="cpu")
     assert method._input_shape == (2, 3, 32, 32) and method._input_min < 0
     assert method._logits_shape == (2, 2)
     cfs = np.load(out / "cfs.npy")
     assert cfs.shape == (N_IMAGES, 3, RESOLUTION, RESOLUTION) and cfs.min() >= 0 and cfs.max() <= 1
 
     extras = pd.read_parquet(out / "meta.parquet")["extras"].tolist()
-    assert [json.loads(e)["seed"] for e in extras] == [1_000_003, 1_000_003, 1_000_005, 1_000_005]
-    generate_cfs(method, ctx, run_seed=1, batch_size=2, device="cpu", overwrite=True)
+    generate_cfs(method, ctx, seed=1, batch_size=2, device="cpu", overwrite=True)
     assert pd.read_parquet(out / "meta.parquet")["extras"].tolist() == extras
 
 
@@ -89,25 +88,32 @@ def test_success_means_p_cf_below_the_threshold(ctx):
 
 def test_wrong_output_shape_is_rejected(ctx):
     class Wrong(Identity):
-        def generate_batch(self, x, seed):
+        def generate_batch(self, x):
             return x[:, :, :8, :8]
 
     with pytest.raises(ValueError):
         generate_cfs(Wrong(), ctx, device="cpu")
 
 
-def test_check_run_detects_a_tampered_run(ctx):
+def test_only_m0_and_clean_inputs_are_accepted(ctx):
+    with pytest.raises(ValueError):
+        generate_cfs(Identity(), replace(ctx, variant="m1"), device="cpu")
+    with pytest.raises(NotImplementedError):
+        generate_cfs(Identity(), ctx, inputs="gaussian_0.02", device="cpu")
+
+
+def test_evaluate_detects_tampered_cfs(ctx):
     out = generate_cfs(Identity(), ctx, device="cpu", max_images=2)
-    assert out.name == "seed0_first2"
-    per_image, problems = check_run(out, ctx, device="cpu")
+    assert load_cfs(out)[2]["n_images"] == 2
+    per_image, problems = evaluate_cfs(out, ctx, device="cpu")
     assert not problems and len(per_image) == 2
     summary = summarize(per_image)
     assert summary["validity"] == 0 and summary["n_unchanged"] == 2 and summary["mean_l1"] == 0
 
     np.save(out / "cfs.npy", np.full_like(np.load(out / "cfs.npy"), 2.0))
-    assert any("outside [0, 1]" in problem for problem in check_run(out, ctx, device="cpu")[1])
+    assert any("outside [0, 1]" in problem for problem in evaluate_cfs(out, ctx, device="cpu")[1])
     with pytest.raises(FileNotFoundError):
-        check_run(out.parent / "seed9", ctx, device="cpu")
+        evaluate_cfs(cf_dir(ctx, "no_such_method"), ctx, device="cpu")
 
 
 def test_load_method(tmp_path, monkeypatch):
@@ -117,7 +123,7 @@ def test_load_method(tmp_path, monkeypatch):
         "from robust_gcf.cf import CFMethod\n"
         "class Fake(CFMethod):\n"
         "    name = 'fake'\n"
-        "    def generate_batch(self, x, seed):\n"
+        "    def generate_batch(self, x):\n"
         "        return x\n"
         "def build_method():\n"
         "    return Fake()\n")

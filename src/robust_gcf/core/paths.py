@@ -21,8 +21,13 @@ def evalset_dir(outputs_root: PathLike, dataset: str, target: str) -> Path:
     return Path(outputs_root) / "evalsets" / dataset / target
 
 
-def cfs_dir(outputs_root: PathLike, method: str, dataset: str, target: str) -> Path:
-    return Path(outputs_root) / "cfs" / method / dataset / target
+def cfs_dir(outputs_root: PathLike, dataset: str, target: str, inputs: str, method: str) -> Path:
+    """CFs of `method` for the input set `inputs` ("clean" or a perturbed copy), made with M0."""
+    return Path(outputs_root) / "cfs" / dataset / target / inputs / method
+
+
+def metrics_dir(outputs_root: PathLike, dataset: str, target: str) -> Path:
+    return Path(outputs_root) / "metrics" / dataset / target
 
 
 def autoencoder_dir(outputs_root: PathLike, dataset: str, name: str) -> Path:

@@ -1,4 +1,8 @@
-"""Check a stored CF run against its evaluation set and the raw classifier (any method)."""
+"""Evaluate stored CFs (any method) against their evaluation set and the raw M0.
+
+For now: consistency checks, validity and pixel distances per image. The robustness metrics
+(clean vs perturbed CFs, validity under other classifiers) are added here later.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +12,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from robust_gcf.cf.generate import load_run
+from robust_gcf.cf.store import load_cfs
 from robust_gcf.core.task import TaskContext, pick_device
 from robust_gcf.data.evalset import load_evalset
 
@@ -16,13 +20,13 @@ PROBABILITY_TOLERANCE = 1e-2  # stored vs recomputed p_cf (CPU and GPU differ sl
 UNCHANGED = 1 / 255  # a CF whose largest pixel change is below one gray level
 
 
-def check_run(out_dir: Path, ctx: TaskContext, device=None) -> Tuple[pd.DataFrame, List[str]]:
-    """(one row per image, list of problems found; empty = the run is consistent).
+def evaluate_cfs(out_dir: Path, ctx: TaskContext, device=None) -> Tuple[pd.DataFrame, List[str]]:
+    """(one row per image, list of problems found; empty = the stored CFs are consistent).
 
     Distances are between CF and factual, per pixel value in [0, 1]. `p_cf` and `success` are
-    recomputed from the stored images with the raw classifier, not taken from the run.
+    recomputed from the stored images with the raw M0, not taken from meta.parquet.
     """
-    cfs, meta, run = load_run(out_dir)
+    cfs, meta, config = load_cfs(out_dir)
     evalset = load_evalset(ctx)
     factuals = evalset.tensor(np.arange(len(cfs))).numpy()
 
@@ -35,19 +39,20 @@ def check_run(out_dir: Path, ctx: TaskContext, device=None) -> Tuple[pd.DataFram
         problems.append(f"CF values outside [0, 1]: {cfs.min():.3f} to {cfs.max():.3f}")
     if meta["eval_id"].tolist() != evalset.eval_ids[:len(cfs)].tolist():
         problems.append("eval_id order differs from the evaluation set")
-    if run["threshold"] != ctx.threshold:
-        problems.append(f"run used threshold {run['threshold']}, the classifier has {ctx.threshold}")
+    if config["threshold"] != ctx.threshold:
+        problems.append(f"CFs were made with threshold {config['threshold']}, M0 has {ctx.threshold}")
 
     p_cf = _predict_proba(ctx.classifier(pick_device(device)), cfs)
     success = p_cf < ctx.threshold
     if np.abs(p_cf - meta["p_cf"]).max() > PROBABILITY_TOLERANCE:
-        problems.append("stored p_cf differs from the classifier's output on the stored CFs")
+        problems.append("stored p_cf differs from M0's output on the stored CFs")
     if (success != meta["success"]).any():
         problems.append(f"stored success flags differ for {(success != meta['success']).sum()} images")
 
     change = (cfs - factuals).reshape(len(cfs), -1)
     per_image = pd.DataFrame({
-        "eval_id": meta["eval_id"], "p_factual": meta["p_factual"], "p_cf": p_cf, "success": success,
+        "method": config["method"], "inputs": config["inputs"], "eval_id": meta["eval_id"],
+        "p_factual": meta["p_factual"], "p_cf": p_cf, "success": success,
         "l1": np.abs(change).mean(1), "l2": np.sqrt((change ** 2).mean(1)), "linf": np.abs(change).max(1),
         "runtime_s": meta["runtime_s"]})
     return per_image, problems

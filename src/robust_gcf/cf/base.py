@@ -1,4 +1,5 @@
 """The interface a CF method implements to be run by `cf.generate.generate_cfs`.
+Each method lives in cf_methods/{name}/wrapper.py with `build_method(**settings) -> CFMethod`.
 
     class DiME(CFMethod):
         name = "dime"
@@ -9,7 +10,7 @@
             super().setup(ctx, classifier, device)
             self.diffusion = load_dime_ddpm(...)
 
-        def generate_batch(self, x, seed):
+        def generate_batch(self, x):
             x_cf = dime_sample(self.diffusion, self.classifier, x, ...)
             return x_cf, [{"lambda_c": 8}] * len(x)
 
@@ -17,6 +18,7 @@ Contract:
   * `generate_batch` receives factuals in `value_range`, shape (B, C, R, R) with
     R = `resolution` (None: the evaluation-set resolution, 128), and returns CFs in the same
     range and shape, optionally with one JSON-serializable extras dict per image.
+  * Randomness comes from torch's global generator, seeded once by `generate_cfs`.
   * `self.classifier` is M0 in the method's convention with the decision threshold moved to
     logit 0 (ThresholdCentered): a method's own argmax / `z > 0` / `p > 0.5` decision agrees
     with the stored threshold. Validity is judged afterwards on the raw M0, not by the method.
@@ -46,17 +48,19 @@ class CFMethod(ABC):
         self.ctx, self.classifier, self.device = ctx, classifier, device
 
     @abstractmethod
-    def generate_batch(self, x: torch.Tensor, seed: int) -> BatchResult:
+    def generate_batch(self, x: torch.Tensor) -> BatchResult:
         ...
 
     def config(self) -> Dict[str, Any]:
-        """Hyperparameters recorded in run.json. Override to add more."""
+        """Hyperparameters recorded in config.json. Override to add more."""
         return {k: v for k, v in vars(self).items()
                 if not k.startswith("_") and isinstance(v, (int, float, str, bool, type(None)))}
 
 
-def load_method(name: str) -> CFMethod:
-    """The method in cf_methods/{name}/wrapper.py, which must define `build_method() -> CFMethod`.
+def load_method(name: str, **settings) -> CFMethod:
+    """The method in cf_methods/{name}/wrapper.py, which must define
+    `build_method(**settings) -> CFMethod`. `settings` override the method's defaults
+    (e.g. render_steps=20 for GCD).
 
     The repository root must be importable (run from it, or add it to sys.path).
     """
@@ -67,4 +71,4 @@ def load_method(name: str) -> CFMethod:
         found = False
     if not found:
         raise FileNotFoundError(f"cf_methods/{name}/wrapper.py does not exist")
-    return importlib.import_module(module_name).build_method()
+    return importlib.import_module(module_name).build_method(**settings)

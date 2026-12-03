@@ -7,7 +7,7 @@ from torch import nn
 
 from cf_methods.gcd.autoencoder import DiffusionAutoencoder
 from cf_methods.gcd.diffae.model import BeatGANsAutoencConfig
-from cf_methods.gcd.find_direction import evaluate_directions, sample_shifts, search_directions
+from cf_methods.gcd.find_direction import check_direction, sample_shifts, saved_source_index, search_directions
 from cf_methods.gcd.losses import counterfactual_loss
 from cf_methods.gcd.proxy import train_proxy
 from cf_methods.gcd.wrapper import GCD
@@ -93,24 +93,25 @@ def fake_gcd(**settings):
 
 def test_wrapper_line_search():
     x = torch.full((2, 3, 8, 8), 0.45)
-    cfs, extras = fake_gcd().generate_batch(x, seed=0)
+    cfs, extras = fake_gcd().generate_batch(x)
     assert cfs.shape == x.shape and len(extras) == 2
     assert extras[0]["smallest_flip_step"] == pytest.approx(0.5)
     assert extras[0]["step_size"] == pytest.approx(1.0)  # the logit dominates: lowest loss at the largest step
     assert extras[0]["logit_reconstruction"] == pytest.approx(4.5) and extras[0]["lpips_reconstruction"] < 1e-6
 
-    _, extras = fake_gcd(lpips_weight=100.0).generate_batch(x, seed=0)
+    _, extras = fake_gcd(lpips_weight=100.0).generate_batch(x)
     assert extras[0]["step_size"] == 0.0  # distance dominates: stay at the reconstruction
 
 
 def test_wrapper_without_a_flip():
-    _, extras = fake_gcd().generate_batch(torch.full((1, 3, 8, 8), 1.5), seed=0)
+    _, extras = fake_gcd().generate_batch(torch.full((1, 3, 8, 8), 1.5))
     assert extras[0]["smallest_flip_step"] is None
 
 
 def test_gcd_is_found_by_name():
     method = load_method("gcd")
     assert isinstance(method, GCD) and method.config()["n_step_sizes"] == 128
+    assert load_method("gcd", render_steps=20).config()["render_steps"] == 20
 
 
 def test_sample_shifts_have_norms_up_to_the_radius():
@@ -123,12 +124,25 @@ def test_direction_search_finds_the_known_direction(tmp_path):
     method = fake_gcd(lpips_weight=0.1)
     source = torch.full((1, 3, 8, 8), 0.2)
     directions = search_directions(method, source, n_iterations=2, n_samples=2048, radius=1.0,
-                                   save_to=tmp_path / "search.pt")
+                                   save_to=tmp_path / "search.pt", source_cache_index=7)
     known = torch.tensor([-1.0, 0.0, 0.0, 0.0])  # lowers the fake classifier's logit
     assert directions.shape == (2, 4)
     assert nn.functional.cosine_similarity(directions[-1], known, dim=0) > 0.9
     saved = torch.load(tmp_path / "search.pt", weights_only=True)
     assert len(saved["shifts"]) == 4096 and torch.equal(saved["directions"], directions)
+    assert saved_source_index(saved, tmp_path / "unused.json") == 7
 
-    good, bad = evaluate_directions(method, torch.stack([known, -known]), torch.full((2, 3, 8, 8), 0.45))
-    assert good["flip_rate"] == 1.0 and bad["flip_rate"] == 0.0 and good["mean_loss"] < bad["mean_loss"]
+
+def test_saved_source_index_of_an_older_search(tmp_path):
+    (tmp_path / "direction.json").write_text('{"source": {"cache_index": 5}}')
+    assert saved_source_index({"directions": None}, tmp_path / "direction.json") == 5
+
+
+def test_check_direction_reports_flips():
+    method, known = fake_gcd(), torch.tensor([-1.0, 0.0, 0.0, 0.0])
+    images = torch.full((2, 3, 8, 8), 0.45)
+    summary, per_image = check_direction(method, known, images)
+    assert summary["flip_rate"] == 1.0 and len(per_image) == 2
+    assert summary["mean_smallest_flip_step"] == pytest.approx(0.5)
+    summary, _ = check_direction(method, -known, images)
+    assert summary["flip_rate"] == 0.0 and summary["mean_smallest_flip_step"] is None

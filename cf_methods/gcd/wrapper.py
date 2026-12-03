@@ -23,8 +23,8 @@ from robust_gcf.core.task import TaskContext
 WEIGHTS = Path("pretrained") / "gcd" / "celeba128_autoenc.safetensors"
 
 
-def build_method() -> "GCD":
-    return GCD()
+def build_method(**settings) -> "GCD":
+    return GCD(**settings)
 
 
 def direction_path(ctx: TaskContext) -> Path:
@@ -58,7 +58,7 @@ class GCD(CFMethod):
         self._autoencoder = load_autoencoder(ctx.data_root / WEIGHTS, device)
         self._lpips = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
 
-    def generate_batch(self, x, seed):
+    def generate_batch(self, x):
         results = [self.explain(*image, self.direction) for image in zip(x, *self.encode(x))]
         return torch.stack([cf for cf, _ in results]), [extras for _, extras in results]
 
