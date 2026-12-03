@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 from torch import nn
@@ -74,12 +74,12 @@ class TaskContext:
                 f"{e}. Build it first, e.g. python -m robust_gcf.data.explore --target {self.name} "
                 f"--resolution {resolution or self.resolution}") from None
 
-    def classifier(self, device="cpu") -> ClassifierWrapper:
+    def classifier(self, device: Union[str, torch.device] = "cpu") -> ClassifierWrapper:
         """Raw M0, frozen: input [0, 1], output the positive-class logit. Use it for validity."""
         return load_classifier(self.classifier_dir, map_location="cpu").to(device)
 
     def method_classifier(self, value_range: str = "01", two_class: bool = False,
-                          device="cpu") -> nn.Module:
+                          device: Union[str, torch.device] = "cpu") -> nn.Module:
         """M0 in the convention a CF method expects, decision threshold moved to logit 0.
 
         value_range "01" | "-11": input range the method feeds in.

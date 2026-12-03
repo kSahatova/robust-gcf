@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 
 import torch
 import torch.nn.functional as F
+from tqdm import tqdm
 
 from cf_methods.gcd.losses import counterfactual_loss
 from cf_methods.gcd.proxy import train_proxy
@@ -43,7 +43,9 @@ def main():
 
     device = pick_device(args.device)
     torch.manual_seed(args.seed)
-    method = GCD(n_step_sizes=args.n_step_sizes, encode_steps=args.encode_steps, render_steps=args.render_steps,
+    method = GCD(n_step_sizes=args.n_step_sizes, 
+                 encode_steps=args.encode_steps,
+                 render_steps=args.render_steps,
                  render_batch_size=args.render_batch_size)
     method.load_models(ctx, ctx.method_classifier(method.value_range, method.two_class, device), device)
 
@@ -86,20 +88,23 @@ def search_directions(method: GCD, source: torch.Tensor, n_iterations: int, n_sa
     """
     semantic, noise = method.encode(source)
     shifts, logits, distances, directions = [], [], [], []
+    progress = tqdm(total=n_iterations * n_samples, desc="search", unit="sample")
     for iteration in range(n_iterations):
-        started = time.perf_counter()
         new_shifts = sample_shifts(n_samples, semantic.shape[1], radius, source.device)
-        new_logits, new_distances = method.score(method.render(noise[0], semantic + new_shifts), source[0])
-        for collected, new in ((shifts, new_shifts), (logits, new_logits), (distances, new_distances)):
-            collected.append(new)
-        samples = [torch.cat(collected) for collected in (shifts, logits, distances)]
+        for chunk in new_shifts.split(method.render_batch_size):
+            chunk_logits, chunk_distances = method.score(method.render(noise[0], semantic + chunk), source[0])
+            for collected, new in ((shifts, chunk), (logits, chunk_logits), (distances, chunk_distances)):
+                collected.append(new)
+            progress.update(len(chunk))
+        all_shifts, all_logits, all_distances = torch.cat(shifts), torch.cat(logits), torch.cat(distances)
 
-        directions.append(proxy_direction(train_proxy(*samples), semantic.shape[1], method.lpips_weight))
-        print(f"[gcd] iteration {iteration}: {len(samples[0])} samples, {int((samples[1] < 0).sum())} flipped, "
-              f"{n_samples / (time.perf_counter() - started):.1f} samples/s", flush=True)
+        proxy = train_proxy(all_shifts, all_logits, all_distances)
+        directions.append(proxy_direction(proxy, semantic.shape[1], method.lpips_weight))
+        tqdm.write(f"[gcd] iteration {iteration}: {len(all_shifts)} samples, {int((all_logits < 0).sum())} flipped")
         if save_to is not None:
-            torch.save({"shifts": samples[0].cpu(), "logits": samples[1].cpu(), "lpips": samples[2].cpu(),
+            torch.save({"shifts": all_shifts.cpu(), "logits": all_logits.cpu(), "lpips": all_distances.cpu(),
                         "directions": torch.stack(directions).cpu()}, save_to)
+    progress.close()
     return torch.stack(directions)
 
 
@@ -116,12 +121,17 @@ def evaluate_directions(method: GCD, directions: torch.Tensor, images: torch.Ten
     """Flip rate and mean counterfactual loss of each direction on `images` (line search as in GCD)."""
     encoded = list(zip(images, *method.encode(images)))
     results = []
+    progress = tqdm(total=len(directions) * len(images), desc="selection", unit="image")
     for direction in directions:
-        extras = [method.explain(*image, direction)[1] for image in encoded]
+        extras = []
+        for image in encoded:
+            extras.append(method.explain(*image, direction)[1])
+            progress.update()
         losses = [counterfactual_loss(e["logit"], e["lpips"], weight_lpips=method.lpips_weight) for e in extras]
         results.append({"flip_rate": sum(e["logit"] < 0 for e in extras) / len(extras),
                         "mean_loss": sum(losses) / len(losses)})
-        print(f"[gcd] direction {len(results) - 1}: {results[-1]}", flush=True)
+        tqdm.write(f"[gcd] direction {len(results) - 1}: {results[-1]}")
+    progress.close()
     return results
 
 
