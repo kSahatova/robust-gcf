@@ -1,9 +1,0 @@
-# diffusers AutoencoderKL with the Stable Diffusion VAE layout (~84M parameters).
-# 128 px -> 4 x 16 x 16 latent (downsampling 2 ** (len(block_out_channels) - 1) = 8).
-name: kl_f8
-block_out_channels: [128, 256, 512, 512]
-layers_per_block: 2
-latent_channels: 4
-norm_num_groups: 32
-pretrained: null            # e.g. stabilityai/sd-vae-ft-mse: fine-tune the SD VAE (RGB; 1-channel data
-pretrained_subfolder: null  #   is replicated to 3 channels). Its layout replaces the fields above.

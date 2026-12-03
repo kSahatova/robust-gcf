@@ -1,8 +1,8 @@
-# Image VAE (diffusers AutoencoderKL) for latent CF methods (REVISE): one per dataset, shared by
+# Image VAE (torch-vae architecture) for latent CF methods (REVISE): one per dataset, shared by
 # the dataset's tasks. Entry point: scripts/train_autoencoder.py
 defaults:
   - dataset: celeba
-  - autoencoder: kl_f8      # kl_f8 | kl_f16
+  - autoencoder: torch_vae  # torch_vae | torch_vae_pretrained
   - train: autoencoder
   - _self_
 

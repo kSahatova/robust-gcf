@@ -1,0 +1,7 @@
+# Convolutional VAE of torch-vae (github.com/menzHSE/torch-vae), trained from scratch.
+# 3 stride-2 convs (max_filters / 4, / 2, / 1 filters) -> flat latent of latent_dims.
+name: torch_vae
+latent_dims: 64
+max_filters: 128
+resolution: null            # null: the dataset's cache resolution (128); must be divisible by 8
+pretrained: null            # a torch-vae .pth to start from (64 px only)

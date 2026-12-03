@@ -1,17 +1,20 @@
-"""End-to-end autoencoder training on the tiny synthetic datasets (CPU, a few steps)."""
+"""Image VAE: training on the tiny synthetic datasets, importing torch-vae weights, and
+reconstruction metrics (CPU, a few steps)."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
 
 from robust_gcf.core.schemas import AutoencoderMeta
-from robust_gcf.data.datasets import ImageCache
-from robust_gcf.models.autoencoder import load_autoencoder
+from robust_gcf.evaluation.evaluate_autoencoder import evaluate_reconstructions, load_images, summarize
+from robust_gcf.models.autoencoder import Autoencoder, load_autoencoder, load_torch_vae_weights
 from robust_gcf.training.train_autoencoder import train
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+TINY = ["autoencoder.latent_dims=8", "autoencoder.max_filters=16"]
 
 
 def _cfg(dataset, autoencoder, raw_root, tmp_path, extra=()):
@@ -22,15 +25,12 @@ def _cfg(dataset, autoencoder, raw_root, tmp_path, extra=()):
         f"paths.outputs_root={tmp_path / 'outputs'}",
         f"dataset.raw_root={raw_root}",
         "dataset.cache_resolution=64",
-        "autoencoder.block_out_channels=[32,64]",   # tiny: 64 px -> 32 x 32 latent
-        "autoencoder.layers_per_block=1",
+        *TINY,
         "train.max_epochs=2",
         "train.batch_size=4",
         "train.eval_batch_size=4",
         "train.num_workers=0",
         "train.accelerator=cpu",
-        "train.lpips_pretrained=false",              # no VGG download in tests
-        "train.disc_start=1",                        # GAN joins at the second step
         "train.log_every_n_steps=1",
         *extra,
     ]
@@ -38,32 +38,30 @@ def _cfg(dataset, autoencoder, raw_root, tmp_path, extra=()):
         return compose("autoencoder", overrides=overrides)
 
 
-@pytest.mark.parametrize("dataset,raw,ae_cfg", [("celeba", "celeba_root", "kl_f8"),
-                                                ("chestmnist", "chest_root", "kl_f8")])
-def test_train_autoencoder_end_to_end(dataset, raw, ae_cfg, request, tmp_path):
-    cfg = _cfg(dataset, ae_cfg, request.getfixturevalue(raw), tmp_path)
+@pytest.mark.parametrize("dataset,raw", [("celeba", "celeba_root"), ("chestmnist", "chest_root")])
+def test_train_autoencoder_end_to_end(dataset, raw, request, tmp_path):
+    cfg = _cfg(dataset, "torch_vae", request.getfixturevalue(raw), tmp_path)
     out = train(cfg)
 
-    assert out == tmp_path / "outputs" / "autoencoders" / dataset / ae_cfg
-    for f in ("hf/config.json", "meta.json", "metrics.json", "config.yaml",
+    assert out == tmp_path / "outputs" / "autoencoders" / dataset / "torch_vae"
+    for f in ("model.pt", "meta.json", "metrics.json", "config.yaml",
               "lightning/last.ckpt", "logs/metrics.csv", "samples/epoch001.png"):
         assert (out / f).exists(), f
-    metrics = json.loads((out / "metrics.json").read_text())
-    assert metrics["training"]["gan_active_at_end"] is True
-    assert metrics["training"]["ae_steps"] > 1
+    assert json.loads((out / "metrics.json").read_text())["training"]["steps"] > 1
 
     meta = AutoencoderMeta.load(out / "meta.json")
-    assert meta.name == ae_cfg and meta.dataset == dataset
-    assert meta.channels == cfg.dataset.channels and meta.latent_shape == [4, 32, 32]
+    assert meta.name == "torch_vae" and meta.dataset == dataset and meta.latent_shape == [8]
+    assert meta.architecture == {"channels": cfg.dataset.channels, "latent_dims": 8, "max_filters": 16,
+                                 "resolution": 64}
 
     ae = load_autoencoder(out)
     assert not any(p.requires_grad for p in ae.parameters())
-    cache = ImageCache(next((tmp_path / "data" / "cache" / dataset).iterdir()))
-    x = torch.stack([torch.from_numpy(cache[i].transpose(2, 0, 1).copy()).float() / 255 for i in range(3)])
+    x, ids = load_images(ae, "val", 2, tmp_path / "data")  # the tiny datasets have 2 val images
     with torch.no_grad():
         z = ae.encode(x)
         x_rec = ae.decode(z)
-    assert tuple(z.shape) == (3, 4, 32, 32) and x_rec.shape == x.shape
+    assert tuple(z.shape) == (2, 8) and x_rec.shape == x.shape == (2, cfg.dataset.channels, 64, 64)
+    assert len(ids) == 2 and 0 <= x_rec.min() and x_rec.max() <= 1
 
     # latents are optimisable through the frozen decoder (what REVISE needs)
     z = z.clone().requires_grad_(True)
@@ -75,19 +73,57 @@ def test_train_autoencoder_end_to_end(dataset, raw, ae_cfg, request, tmp_path):
 
 
 def test_resume_continues_from_last_checkpoint(chest_root, tmp_path):
-    cfg = _cfg("chestmnist", "kl_f8", chest_root, tmp_path, ["train.max_epochs=1", "train.disc_weight=0"])
-    out = train(cfg)
-    steps_1 = json.loads((out / "metrics.json").read_text())["training"]["ae_steps"]
-    cfg = _cfg("chestmnist", "kl_f8", chest_root, tmp_path,
-               ["train.max_epochs=2", "train.disc_weight=0", "train.overwrite=true"])
-    train(cfg)
+    out = train(_cfg("chestmnist", "torch_vae", chest_root, tmp_path, ["train.max_epochs=1"]))
+    steps_1 = json.loads((out / "metrics.json").read_text())["training"]["steps"]
+    train(_cfg("chestmnist", "torch_vae", chest_root, tmp_path, ["train.max_epochs=2", "train.overwrite=true"]))
     training = json.loads((out / "metrics.json").read_text())["training"]
-    assert training["resumed"] is True and training["ae_steps"] == 2 * steps_1
+    assert training["resumed"] is True and training["steps"] == 2 * steps_1
+
+
+def torch_vae_checkpoint(path, **architecture):
+    """A checkpoint in torch-vae's format: our layer names plus its unused shortcut layers."""
+    torch.manual_seed(1)
+    ae = Autoencoder(**architecture)
+    state = {**ae.state_dict(), "encoder.shortcut2.weight": torch.zeros(1), "decoder.shortcut1.bias": torch.zeros(1)}
+    torch.save(state, path)
+    return ae
+
+
+def test_pretrained_weights_are_imported_without_training(celeba_root, tmp_path):
+    weights = tmp_path / "vae.pth"
+    original = torch_vae_checkpoint(weights, channels=3, latent_dims=8, max_filters=16, resolution=64)
+    out = train(_cfg("celeba", "torch_vae_pretrained", celeba_root, tmp_path,
+                     [f"autoencoder.pretrained={weights}", "epochs=0"]))
+    imported = load_autoencoder(out)
+    assert all(torch.equal(v, imported.state_dict()[k]) for k, v in original.state_dict().items())
+    assert imported.meta.pretrained == str(weights) and imported.meta.cache_resolution == 64
+    assert json.loads((out / "metrics.json").read_text())["training"]["steps"] == 0
+
+
+def test_weights_that_do_not_fit_are_rejected(tmp_path):
+    torch_vae_checkpoint(tmp_path / "vae.pth", channels=3, latent_dims=8, max_filters=16, resolution=64)
+    with pytest.raises(ValueError, match="does not fit"):
+        load_torch_vae_weights(Autoencoder(3, latent_dims=8, max_filters=16, resolution=128), tmp_path / "vae.pth")
+
+
+def test_reconstruction_metrics_and_m0_agreement():
+    ae = Autoencoder(1, latent_dims=8, max_filters=16, resolution=16).freeze()
+    x = torch.rand(5, 1, 16, 16)
+    always_positive = SimpleNamespace(predict_proba=lambda images: torch.full((len(images),), 0.9))
+    ctx = SimpleNamespace(classifier=lambda device: always_positive, threshold=0.5)
+    per_image, reconstructions = evaluate_reconstructions(ae, x, ctx, batch_size=2)
+    assert len(per_image) == 5 and reconstructions.shape == x.shape
+    assert torch.allclose(torch.tensor(per_image["mse"].values), (reconstructions - x).pow(2).flatten(1).mean(1))
+    summary = summarize(per_image)
+    assert summary["same_prediction_rate"] == 1.0 and summary["mean_abs_p_change"] == 0.0
+    assert "same_prediction_rate" not in summarize(evaluate_reconstructions(ae, x)[0])
 
 
 def test_configs_compose():
-    for name in ("kl_f8", "kl_f16"):
+    for name in ("torch_vae", "torch_vae_pretrained"):
         with initialize_config_dir(config_dir=str(CONFIGS), version_base="1.3"):
-            cfg = compose("autoencoder", overrides=[f"autoencoder={name}"])
+            # data_root defaults to Hydra's run folder, which a plain compose does not set
+            cfg = compose("autoencoder", overrides=[f"autoencoder={name}", "paths.data_root=data"])
         assert cfg.autoencoder.name == name and cfg.dataset.name == "celeba"
-        assert cfg.train.max_epochs == 20 and "early_stopping_patience" not in cfg.train
+    assert cfg.autoencoder.resolution == 64 and cfg.autoencoder.pretrained.endswith(
+        "pretrained/torch_vae/celeba/vae_filters_0128_dims_0064.pth")

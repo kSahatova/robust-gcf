@@ -146,23 +146,24 @@ class ClassifierMeta(Schema):
 
 
 class AutoencoderMeta(Schema):
-    """Stored next to every image VAE (diffusers AutoencoderKL; meta.json). One autoencoder per dataset,
-    shared by its tasks (e.g. REVISE's VAE for celeba_smiling and celeba_young)."""
+    """Stored next to every image VAE (meta.json). One autoencoder per dataset, shared by its
+    tasks (e.g. REVISE's VAE for celeba_smiling and celeba_young)."""
 
-    name: str                      # config name, e.g. kl_f8
+    name: str                      # config name, e.g. torch_vae
     dataset: DatasetName
     channels: int                  # image channels the autoencoder takes and returns
-    cache_resolution: int
+    cache_resolution: int          # resolution it works at (may differ from M0's)
     crop: str
-    latent_shape: List[int]        # (C, h, w) of `Autoencoder.encode` for one image
+    latent_shape: List[int]        # shape of `Autoencoder.encode` for one image, e.g. [64]
+    architecture: Dict[str, int] = {}  # Autoencoder constructor arguments
     value_range: str = "01"        # encode/decode exchange images in [0, 1]
-    pretrained: Optional[str] = None
+    pretrained: Optional[str] = None   # weights it started from (e.g. a torch-vae .pth)
     train_splits: List[str] = ["train"]
     seed: int = 0
     loss: Dict[str, Any] = {}      # loss weights the model was trained with
     metrics: Dict[str, float] = {}
     lib_versions: Dict[str, str] = {}
-    format_version: int = 1
+    format_version: int = 2
 
 
 # ------------------------------------------------------------- evaluation / CF files

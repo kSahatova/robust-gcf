@@ -1,28 +1,21 @@
-# Autoencoder training (scripts/train_autoencoder.py). LDM / taming recipe: L1 + LPIPS,
-# + small KL, + PatchGAN after disc_start steps. Keeps the last model.
-max_epochs: 20
-max_steps: null              # optional cap on optimizer steps (counts both optimizers)
-batch_size: 8
-eval_batch_size: 16
+# Autoencoder training (scripts/train_autoencoder.py), the torch-vae recipe:
+# loss = sum_pixels (x - x_rec)^2 + kl_weight * KL per image, averaged over the batch; AdamW.
+# Keeps the last model.
+max_epochs: 100              # torch-vae's default; 0 = only import and validate pretrained weights
+max_steps: null              # optional cap on optimizer steps
+batch_size: 32
+eval_batch_size: 64
 num_workers: 4
-lr: 1.0e-4
-betas: [0.5, 0.9]
-# loss = mean|x - x_rec| + perceptual_weight * LPIPS + kl_weight * KL / (C*H*W)
-perceptual_weight: 1.0
-lpips_net: vgg               # vgg (as LDM) | alex
-lpips_pretrained: true       # false: random LPIPS backbone (tests only)
-kl_weight: 1.0e-6            # LDM's value: near-deterministic latent, sharp; raise for a smoother latent
-sample_posterior: true       # decode a posterior sample during training (mean at validation)
-disc_weight: 0.5             # 0 disables the PatchGAN
-disc_start: 20000            # autoencoder steps before the discriminator joins (~4 CelebA epochs at bs 32)
-disc_layers: 3
+lr: 3.0e-4
+weight_decay: 0.01           # AdamW's default, as in torch-vae
+kl_weight: 1.0
 n_samples: 16                # validation reconstructions saved per epoch to samples/
 precision: auto              # auto: bf16-mixed on GPUs with bf16 (RTX 4090), 16-mixed / 32-true otherwise
 accelerator: auto
 devices: 1
 deterministic: false
 log_every_n_steps: 50
-overwrite: false             # refuse to replace an existing outputs/autoencoders/.../hf
+overwrite: false             # refuse to replace an existing outputs/autoencoders/.../model.pt
 resume: true                 # continue from lightning/last.ckpt if it exists
 # smoke runs / debugging (null = use everything)
 limit_train_batches: null
