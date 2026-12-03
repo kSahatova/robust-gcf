@@ -4,9 +4,11 @@
     generate_cfs(load_method("gcd"), ctx)
 
 The method sees M0 in its own convention; validity is judged on the raw M0.
+Progress is logged (logger `robust_gcf.cf.generate`) after the method is set up and after every batch.
 """
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Optional
@@ -21,6 +23,8 @@ from robust_gcf.core.schemas import CFRecord
 from robust_gcf.core.task import TaskContext, pick_device
 from robust_gcf.data.evalset import EvalSet, load_evalset
 from robust_gcf.data.preprocessing import from_minus_one_one, to_minus_one_one
+
+log = logging.getLogger(__name__)
 
 
 def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed: int = 0,
@@ -42,11 +46,18 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
 
     device = pick_device(device)
     evalset = load_evalset(ctx)
+    n_images = len(evalset) if max_images is None else min(max_images, len(evalset))
+    log.info(f"{method.name} on {ctx.name}/{inputs}: {n_images} of {len(evalset)} images, "
+         f"batch size {batch_size}, device {device}")
+    log.info(f"settings: {method.config()}")
+
+    started_setup = time.perf_counter()
     method.setup(ctx, ctx.method_classifier(method.value_range, method.two_class, device), device)
     raw_classifier = ctx.classifier(device)
-    n_images = len(evalset) if max_images is None else min(max_images, len(evalset))
+    log.info(f"method ready in {_duration(time.perf_counter() - started_setup)}")
 
     torch.manual_seed(seed)
+    started_run = time.perf_counter()
     cf_batches, records = [], []
     for start in range(0, n_images, batch_size):
         positions = np.arange(start, min(start + batch_size, n_images))
@@ -67,11 +78,27 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
                 p_factual=p_factual[i], p_cf=p_cf[i], runtime_s=seconds_per_image, extras=extras[i]))
         cf_batches.append(cfs.cpu().numpy())
 
+        n_done, n_flipped = len(records), sum(record.success for record in records)
+        seconds_left = (time.perf_counter() - started_run) / n_done * (n_images - n_done)
+        log.info(f"images {start + 1}-{n_done} of {n_images}: {n_flipped}/{n_done} flipped so far, "
+             f"{_duration(seconds_per_image)} per image, about {_duration(seconds_left)} left")
+
     save_cfs(out_dir, np.concatenate(cf_batches), records, config={
         "method": method.name, "method_config": method.config(), "dataset": ctx.dataset,
         "target": ctx.name, "inputs": inputs, "threshold": ctx.threshold, "seed": seed,
         "batch_size": batch_size})
+    log.info(f"done in {_duration(time.perf_counter() - started_run)}: validity {n_flipped / n_images:.3f}, "
+         f"saved to {out_dir}")
     return out_dir
+
+
+def _duration(seconds: float) -> str:
+    """Seconds as "42.0 s", "12.5 min" or "3.2 h"."""
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    if seconds < 3600:
+        return f"{seconds / 60:.1f} min"
+    return f"{seconds / 3600:.1f} h"
 
 
 def _method_input(method: CFMethod, ctx: TaskContext, evalset: EvalSet, positions) -> torch.Tensor:

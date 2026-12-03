@@ -7,19 +7,22 @@ Examples (from the repository root):
 
 Needs cf_methods/{method}/wrapper.py with `build_method(**settings) -> CFMethod`, that method's
 environment and its prerequisites (GCD: direction.pt from find_direction).
-Output: outputs/cfs/{dataset}/{target}/{inputs}/{method}/ (cfs.npy, meta.parquet, config.json).
+Output: outputs/cfs/{dataset}/{target}/{inputs}/{method}/ (cfs.npy, meta.parquet, config.json),
+plus generate.log there: the console log, appended run after run.
 Settings and the number of images are recorded in config.json, not in the folder name: CFs made
 with other settings, or a trial run, replace the previous ones only with --overwrite.
 Evaluate them with scripts/evaluate_cfs.py.
 """
 import argparse
 import json
+import logging
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # cf_methods/
 
-from robust_gcf.cf import generate_cfs, load_method
+from robust_gcf.cf import cf_dir, generate_cfs, load_method
+from robust_gcf.core.logs import setup_logging
 from robust_gcf.core.task import load_task
 
 
@@ -52,12 +55,11 @@ def main():
 
     ctx = load_task(args.task, args.outputs_root, args.data_root)
     method = load_method(args.method, **dict(args.method_config))
-    out_dir = generate_cfs(method, ctx, args.inputs, args.seed, args.batch_size, args.device,
-                           args.overwrite, args.max_images)
-    config = json.loads((out_dir / "config.json").read_text(encoding="utf-8"))
-    print(f"[generate] {config['n_images']} CFs, validity {config['validity']:.3f} -> {out_dir}")
-    print(f"[generate] next: python scripts/evaluate_cfs.py --task {args.task} --methods {method.name} "
-          f"--inputs {args.inputs}")
+    setup_logging(cf_dir(ctx, method.name, args.inputs) / "generate.log")
+    generate_cfs(method, ctx, args.inputs, args.seed, args.batch_size, args.device, args.overwrite,
+                 args.max_images)
+    logging.getLogger("generate_cfs").info(
+        f"next: python scripts/evaluate_cfs.py --task {args.task} --methods {method.name} --inputs {args.inputs}")
 
 
 if __name__ == "__main__":

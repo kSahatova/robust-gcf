@@ -1,5 +1,6 @@
 """Generating and evaluating CFs on a tiny synthetic CelebA task with an untrained classifier."""
 import json
+import logging
 from dataclasses import replace
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 import torch
 
 from robust_gcf.cf import CFMethod, cf_dir, evaluate_cfs, generate_cfs, load_cfs, load_method, summarize
+from robust_gcf.core.logs import setup_logging
 from robust_gcf.core.paths import cache_dir, classifier_dir
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.core.task import load_task
@@ -56,8 +58,11 @@ class SmallMinusOneOne(CFMethod):
         return x, [{"noise": torch.rand(()).item()} for _ in x]
 
 
-def test_identity_returns_the_factuals(ctx):
-    out = generate_cfs(Identity(), ctx, batch_size=3, device="cpu")  # last batch is smaller
+def test_identity_returns_the_factuals(ctx, caplog):
+    with caplog.at_level(logging.INFO, logger="robust_gcf.cf.generate"):
+        out = generate_cfs(Identity(), ctx, batch_size=3, device="cpu")  # last batch is smaller
+    assert [m.split(":")[0] for m in caplog.messages if m.startswith("images")] == ["images 1-3 of 4", "images 4-4 of 4"]
+    assert caplog.messages[-1].startswith("done in")
     assert out == ctx.outputs_root / "cfs" / "celeba" / SMILING.name / "clean" / "identity"
     cfs, meta = np.load(out / "cfs.npy"), pd.read_parquet(out / "meta.parquet")
     assert np.array_equal(cfs, load_evalset(ctx).tensor().numpy())
@@ -132,3 +137,15 @@ def test_load_method(tmp_path, monkeypatch):
     for missing in ("dime", "no_such_method"):
         with pytest.raises(FileNotFoundError):
             load_method(missing)
+
+
+def test_setup_logging_writes_the_log_file(tmp_path):
+    log_file = tmp_path / "new_folder" / "generate.log"
+    try:
+        setup_logging(log_file)
+        logging.getLogger("robust_gcf.test").info("hello")
+    finally:
+        for handler in logging.getLogger().handlers:
+            handler.close()
+        logging.getLogger().handlers.clear()
+    assert "INFO robust_gcf.test: hello" in log_file.read_text(encoding="utf-8")
