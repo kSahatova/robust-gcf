@@ -100,10 +100,14 @@ def train(cfg: DictConfig) -> Path:
     precision = trainer_precision(cfg.train.precision, cfg.train.accelerator, prefer_bf16=True)
     trainer = pl.Trainer(
         max_epochs=int(t.max_epochs), max_steps=-1 if t.get("max_steps") is None else int(t.max_steps),
-        accelerator=t.accelerator, devices=t.devices, precision=precision,
-        deterministic=t.deterministic, callbacks=[ckpt],
+        accelerator=t.accelerator,
+        devices=t.devices, 
+        precision=precision,
+        deterministic=t.deterministic, 
+        callbacks=[ckpt],
         logger=CSVLogger(save_dir=str(out), name="logs", version=""),
-        limit_train_batches=t.limit_train_batches, limit_val_batches=t.limit_val_batches,
+        limit_train_batches=t.limit_train_batches, 
+        limit_val_batches=t.limit_val_batches,
         log_every_n_steps=int(t.log_every_n_steps))
     trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if resume else None)
 
