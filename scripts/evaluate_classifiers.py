@@ -12,7 +12,7 @@ Examples (from the repository root):
 
 Caches are not built here: run training (or `python -m robust_gcf.data.explore`) first.
 Data root: --data-root, else $ROBUST_GCF_DATA, else ./data.
-Output: {outputs}/eval/classifiers.json and .csv (one row per classifier x split).
+Output: {outputs}/eval_classifiers/classifiers.json and .csv (one row per classifier x split).
 """
 from __future__ import annotations
 
@@ -166,7 +166,7 @@ def main():
             r["target"], r["variant"], r["split"], r["n"], r["auroc"],
             f"[{r['auroc_ci_low']:.4f}, {r['auroc_ci_high']:.4f}]", r["ap"], r["balanced_accuracy"]))
 
-    out = outputs_root / "eval"
+    out = outputs_root / "eval_classifiers"
     out.mkdir(parents=True, exist_ok=True)
     clean = [{k: (None if isinstance(v, float) and math.isnan(v) else v) for k, v in r.items()} for r in rows]
     (out / "classifiers.json").write_text(json.dumps(clean, indent=2), encoding="utf-8")

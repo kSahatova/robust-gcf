@@ -4,7 +4,8 @@
     generate_cfs(load_method("gcd"), ctx)
 
 The method sees M0 in its own convention; validity is judged on the raw M0.
-Progress is logged (logger `robust_gcf.cf.generate`) after the method is set up and after every batch.
+Progress is logged (logger `robust_gcf.cf.generate`) after the method is set up and after every batch,
+and shown as a progress bar when the output is a terminal.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from typing import Optional
 import numpy as np
 import torch
 import torch.nn.functional as F
+from tqdm import tqdm
+from tqdm.contrib.logging import logging_redirect_tqdm
 
 from robust_gcf.cf.base import CFMethod
 from robust_gcf.cf.store import cf_dir, is_finished, save_cfs
@@ -48,7 +51,7 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     evalset = load_evalset(ctx)
     n_images = len(evalset) if max_images is None else min(max_images, len(evalset))
     log.info(f"{method.name} on {ctx.name}/{inputs}: {n_images} of {len(evalset)} images, "
-         f"batch size {batch_size}, device {device}")
+             f"batch size {batch_size}, device {device}")
     log.info(f"settings: {method.config()}")
 
     started_setup = time.perf_counter()
@@ -59,36 +62,40 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     torch.manual_seed(seed)
     started_run = time.perf_counter()
     cf_batches, records = [], []
-    for start in range(0, n_images, batch_size):
-        positions = np.arange(start, min(start + batch_size, n_images))
-        factuals = evalset.tensor(positions).to(device)
-        method_input = _method_input(method, ctx, evalset, positions).to(device)
+    # the bar shows on a terminal only; log messages are printed above it while it runs
+    with logging_redirect_tqdm(), tqdm(total=n_images, desc=method.name, unit="image", disable=None) as progress:
+        for start in range(0, n_images, batch_size):
+            positions = np.arange(start, min(start + batch_size, n_images))
+            factuals = evalset.tensor(positions).to(device)
+            method_input = _method_input(method, ctx, evalset, positions).to(device)
 
-        started = time.perf_counter()
-        method_output, extras = _run_batch(method, method_input)
-        seconds_per_image = (time.perf_counter() - started) / len(positions)
+            started = time.perf_counter()
+            method_output, extras = _run_batch(method, method_input)
+            seconds_per_image = (time.perf_counter() - started) / len(positions)
 
-        cfs = _to_evalset_format(method_output, method.value_range, factuals.shape[-1])
-        p_factual = raw_classifier.predict_proba(factuals).tolist()
-        p_cf = raw_classifier.predict_proba(cfs).tolist()
-        for i, position in enumerate(positions):
-            records.append(CFRecord(
-                method=method.name, dataset=ctx.dataset, target=ctx.name, inputs=inputs,
-                eval_id=int(evalset.eval_ids[position]), success=p_cf[i] < ctx.threshold,
-                p_factual=p_factual[i], p_cf=p_cf[i], runtime_s=seconds_per_image, extras=extras[i]))
-        cf_batches.append(cfs.cpu().numpy())
+            cfs = _to_evalset_format(method_output, method.value_range, factuals.shape[-1])
+            p_factual = raw_classifier.predict_proba(factuals).tolist()
+            p_cf = raw_classifier.predict_proba(cfs).tolist()
+            for i, position in enumerate(positions):
+                records.append(CFRecord(
+                    method=method.name, dataset=ctx.dataset, target=ctx.name, inputs=inputs,
+                    eval_id=int(evalset.eval_ids[position]), success=p_cf[i] < ctx.threshold,
+                    p_factual=p_factual[i], p_cf=p_cf[i], runtime_s=seconds_per_image, extras=extras[i]))
+            cf_batches.append(cfs.cpu().numpy())
 
-        n_done, n_flipped = len(records), sum(record.success for record in records)
-        seconds_left = (time.perf_counter() - started_run) / n_done * (n_images - n_done)
-        log.info(f"images {start + 1}-{n_done} of {n_images}: {n_flipped}/{n_done} flipped so far, "
-             f"{_duration(seconds_per_image)} per image, about {_duration(seconds_left)} left")
+            n_done, n_flipped = len(records), sum(record.success for record in records)
+            seconds_left = (time.perf_counter() - started_run) / n_done * (n_images - n_done)
+            log.info(f"images {start + 1}-{n_done} of {n_images}: {n_flipped}/{n_done} flipped so far, "
+                     f"{_duration(seconds_per_image)} per image, about {_duration(seconds_left)} left")
+            progress.set_postfix(flipped=f"{n_flipped}/{n_done}")
+            progress.update(len(positions))
 
     save_cfs(out_dir, np.concatenate(cf_batches), records, config={
         "method": method.name, "method_config": method.config(), "dataset": ctx.dataset,
         "target": ctx.name, "inputs": inputs, "threshold": ctx.threshold, "seed": seed,
         "batch_size": batch_size})
     log.info(f"done in {_duration(time.perf_counter() - started_run)}: validity {n_flipped / n_images:.3f}, "
-         f"saved to {out_dir}")
+             f"saved to {out_dir}")
     return out_dir
 
 

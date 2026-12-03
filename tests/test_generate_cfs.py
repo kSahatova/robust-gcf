@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from robust_gcf.cf import CFMethod, cf_dir, evaluate_cfs, generate_cfs, load_cfs, load_method, summarize
-from robust_gcf.core.logs import setup_logging
+from robust_gcf.core.logs import ColorFormatter, setup_logging
 from robust_gcf.core.paths import cache_dir, classifier_dir
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.core.task import load_task
@@ -149,3 +149,10 @@ def test_setup_logging_writes_the_log_file(tmp_path):
             handler.close()
         logging.getLogger().handlers.clear()
     assert "INFO robust_gcf.test: hello" in log_file.read_text(encoding="utf-8")
+
+
+def test_color_formatter_colors_level_and_name():
+    record = logging.LogRecord("robust_gcf.test", logging.WARNING, __file__, 1, "careful", None, None)
+    line = ColorFormatter("%(message)s").format(record)
+    assert "\033[33mWARNING\033[0m" in line and "\033[36mrobust_gcf.test\033[0m" in line
+    assert line.endswith(": careful")

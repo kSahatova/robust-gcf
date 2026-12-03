@@ -12,7 +12,7 @@ dependencies = ["pydantic>=1.10"]
 
 [project.optional-dependencies]
 # Cached data + plain torch Datasets + classifier loading. Enough for any CF-method env.
-data = ["numpy", "pandas", "pyarrow", "pillow"]
+data = ["numpy", "pandas", "pyarrow", "pillow", "tqdm"]
 torch = ["torch>=1.11", "torchvision>=0.12"]
 # Training/orchestration env only. Never required by CF-method envs.
 train = ["lightning>=2.0", "torchmetrics>=1.0", "hydra-core>=1.3"]
