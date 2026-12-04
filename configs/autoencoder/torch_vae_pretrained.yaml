@@ -5,4 +5,4 @@ name: torch_vae_pretrained
 latent_dims: 64
 max_filters: 128
 resolution: 64
-pretrained: ${paths.data_root}/pretrained/torch_vae/${dataset.name}/vae_filters_0128_dims_0064.pth
+pretrained: ${paths.outputs_root}/autoencoders/${dataset.name}/vae_filters_0128_dims_0064.pth

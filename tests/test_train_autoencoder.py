@@ -122,8 +122,9 @@ def test_reconstruction_metrics_and_m0_agreement():
 def test_configs_compose():
     for name in ("torch_vae", "torch_vae_pretrained"):
         with initialize_config_dir(config_dir=str(CONFIGS), version_base="1.3"):
-            # data_root defaults to Hydra's run folder, which a plain compose does not set
-            cfg = compose("autoencoder", overrides=[f"autoencoder={name}", "paths.data_root=data"])
+            # the roots default to Hydra's run folder, which a plain compose does not set
+            cfg = compose("autoencoder", overrides=[f"autoencoder={name}", "paths.data_root=data",
+                                                    "paths.outputs_root=outputs"])
         assert cfg.autoencoder.name == name and cfg.dataset.name == "celeba"
     assert cfg.autoencoder.resolution == 64 and cfg.autoencoder.pretrained.endswith(
-        "pretrained/torch_vae/celeba/vae_filters_0128_dims_0064.pth")
+        "outputs/autoencoders/celeba/vae_filters_0128_dims_0064.pth")

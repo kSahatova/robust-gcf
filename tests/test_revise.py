@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cf_methods.revise.wrapper import REVISE
+from cf_methods.revise.wrapper import REVISE, find_autoencoder
+from robust_gcf.core.schemas import AutoencoderMeta
 from robust_gcf.cf import load_method
-from robust_gcf.models.autoencoder import Autoencoder
+from robust_gcf.models.autoencoder import Autoencoder, save_autoencoder
 
 
 def tiny_revise(**settings):
@@ -77,3 +78,27 @@ def test_missing_vae_names_the_training_command(tmp_path):
     classifier = torch.nn.Linear(1, 1)
     with pytest.raises(FileNotFoundError, match="train_autoencoder"):
         REVISE().setup(ctx, classifier, "cpu")
+
+
+def save_tiny_vae(outputs_root, name):
+    ae = Autoencoder(3, latent_dims=8, max_filters=16, resolution=16)
+    meta = AutoencoderMeta(name=name, dataset="celeba", channels=3, cache_resolution=16, crop="center",
+                           latent_shape=[8])
+    save_autoencoder(ae, meta, outputs_root / "autoencoders" / "celeba" / name)
+
+
+def test_the_only_vae_of_the_dataset_is_used(tmp_path):
+    save_tiny_vae(tmp_path, "torch_vae_pretrained")
+    (tmp_path / "autoencoders" / "celeba" / "vae_filters_0128_dims_0064.pth").write_bytes(b"")  # not a VAE folder
+    method = REVISE()
+    ctx = SimpleNamespace(outputs_root=tmp_path, dataset="celeba", resolution=128, crop="center")
+    method.setup(ctx, torch.nn.Linear(1, 1), "cpu")
+    assert method.config()["autoencoder"] == "torch_vae_pretrained" and method.resolution == 16
+
+
+def test_several_vaes_need_a_choice(tmp_path):
+    save_tiny_vae(tmp_path, "torch_vae")
+    save_tiny_vae(tmp_path, "torch_vae_pretrained")
+    with pytest.raises(ValueError, match="torch_vae, torch_vae_pretrained"):
+        find_autoencoder(tmp_path, "celeba")
+    assert REVISE(autoencoder="torch_vae").config()["autoencoder"] == "torch_vae"

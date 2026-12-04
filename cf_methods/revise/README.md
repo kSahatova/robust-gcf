@@ -19,8 +19,8 @@ REVISE works at the VAE's resolution; the runner scales the CFs back to the eval
   resized to 64 x 64 without cropping). The repository has no licence file.
 
   ```
-  mkdir -p data/pretrained/torch_vae/celeba
-  curl -L -o data/pretrained/torch_vae/celeba/vae_filters_0128_dims_0064.pth \
+  mkdir -p outputs/autoencoders/celeba
+  curl -L -o outputs/autoencoders/celeba/vae_filters_0128_dims_0064.pth \
       https://raw.githubusercontent.com/menzHSE/torch-vae/main/models/celeb-a/vae_filters_0128_dims_0064.pth
   python scripts/train_autoencoder.py autoencoder=torch_vae_pretrained epochs=0   # import as is
   ```
@@ -46,7 +46,7 @@ From the repository root:
 
 ```
 python scripts/generate_cfs.py --method revise --task celeba_smiling --max-images 8 \
-    --method-config autoencoder=torch_vae_pretrained distance_weight=1.0
+    --method-config distance_weight=1.0     # the dataset's only VAE; else add autoencoder=NAME
 python scripts/evaluate_cfs.py --task celeba_smiling --methods revise
 ```
 
@@ -54,7 +54,7 @@ python scripts/evaluate_cfs.py --task celeba_smiling --methods revise
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `autoencoder` | `torch_vae` | VAE in `outputs/autoencoders/{dataset}/` (`torch_vae`: trained by us; `torch_vae_pretrained`: torch-vae's CelebA weights) |
+| `autoencoder` | the only one | VAE in `outputs/autoencoders/{dataset}/` (`torch_vae`: trained by us; `torch_vae_pretrained`: torch-vae's CelebA weights); required when there are several |
 | `distance_weight` | 1.0 | REVISE's lambda, per pixel (not tuned yet) |
 | `target_confidence` | 0.5 | an iterate is valid when the centered p(negative) reaches this |
 | `distance_to` | `input` | `input` (x) or `reconstruction` (G(E(x))) |

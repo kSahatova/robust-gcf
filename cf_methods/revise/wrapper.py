@@ -25,6 +25,7 @@ same updates as it would alone (Adam and RMSprop work element-wise, all networks
 from __future__ import annotations
 
 import math
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -37,6 +38,19 @@ DISTANCE_TO = ("input", "reconstruction")
 OPTIMIZERS = {"adam": torch.optim.Adam, "rmsprop": torch.optim.RMSprop}
 
 
+def find_autoencoder(outputs_root, dataset: str) -> str:
+    """The name of the dataset's only VAE in outputs/autoencoders/{dataset}/."""
+    folder = autoencoder_dir(outputs_root, dataset, "unused").parent
+    names = sorted(meta.parent.name for meta in folder.glob(f"*/{META_FILE}"))
+    if not names:
+        raise FileNotFoundError(f"no VAE in {folder}; train one with scripts/train_autoencoder.py "
+                                f"dataset={dataset} (or import weights, see cf_methods/revise/README.md)")
+    if len(names) > 1:
+        raise ValueError(f"several VAEs for {dataset}: {', '.join(names)}; "
+                         f"choose one with --method-config autoencoder=NAME")
+    return names[0]
+
+
 def build_method(**settings) -> "REVISE":
     return REVISE(**settings)
 
@@ -45,9 +59,10 @@ class REVISE(CFMethod):
     name = "revise"
     value_range = "01"
 
-    def __init__(self, autoencoder: str = "torch_vae", distance_weight: float = 1.0, target_confidence: float = 0.5,
+    def __init__(self, autoencoder: Optional[str] = None, distance_weight: float = 1.0, target_confidence: float = 0.5,
                  distance_to: str = "input", optimizer: str = "adam", lr: float = 0.5, max_iter: int = 1000):
-        """distance_to: "input" (the factual x) or "reconstruction" (G(E(x)), which does not
+        """autoencoder: name of the VAE in outputs/autoencoders/{dataset}/; None: the only one there.
+        distance_to: "input" (the factual x) or "reconstruction" (G(E(x)), which does not
         count the VAE's own reconstruction error as part of the change)."""
         if distance_to not in DISTANCE_TO:
             raise ValueError(f"distance_to must be one of {DISTANCE_TO}, got {distance_to!r}")
@@ -64,6 +79,8 @@ class REVISE(CFMethod):
         for parameter in classifier.parameters():
             parameter.requires_grad_(False)  # only the latents are optimized
 
+        if self.autoencoder is None:
+            self.autoencoder = find_autoencoder(ctx.outputs_root, ctx.dataset)  # recorded in config.json
         path = autoencoder_dir(ctx.outputs_root, ctx.dataset, self.autoencoder)
         if not (path / META_FILE).exists():
             raise FileNotFoundError(f"no VAE at {path}; train it with scripts/train_autoencoder.py "
