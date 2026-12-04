@@ -81,7 +81,9 @@ def train(cfg: DictConfig) -> Path:
                          sample_dir=str(out / "samples"), n_samples=int(t.n_samples))
 
     # ---- fit
-    ckpt = ModelCheckpoint(dirpath=out / "lightning", save_last=True, save_top_k=0,
+    ckpt = ModelCheckpoint(dirpath=out / "lightning", 
+                           save_last=True, save_top_k=2, 
+                           every_n_epochs=5,  monitor='val/loss',
                            enable_version_counter=False)
     precision = trainer_precision(cfg.train.precision, cfg.train.accelerator, prefer_bf16=True)
     trainer = pl.Trainer(
