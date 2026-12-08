@@ -50,7 +50,16 @@ The recipe follows upstream:
 - Loss: `NLL + 100 * KLD_FB`, with free bits 1 and a running pixel variance (momentum 0.9).
 - The architecture is in `model.DEFAULT_SETTINGS`; change it with `--model KEY=VALUE ...`.
 
-`val/cf_success` tracks the share of M0-positive validation images whose CF M0 calls negative.
+By default the train images come in their natural class balance, as for every generator we
+train. `--balanced` instead draws them class-balanced by the task's label, with the classifiers'
+seeded sampler. It is meant for imbalanced tasks: on celeba_young (78% positive), M0 gives
+strong "not young" conditions to only 7% of the images, and the HVAE trained on the natural
+distribution barely flips M0. The choice is recorded in `config.json` (`training.balanced`).
+
+`val/cf_success_r{r}` tracks, for each relaxation r in `--val-relaxations` (default 1.0, 0.8,
+0.6, 0.4), the share of M0-positive validation images whose CF M0 calls negative. Relaxation is
+chosen at generation time, so these curves show which r to generate with. Expect r = 1.0 to stay
+low: it keeps the most of the image, the attribute included.
 
 The default model has 10.1 M parameters at 129 px. Train it on a GPU.
 

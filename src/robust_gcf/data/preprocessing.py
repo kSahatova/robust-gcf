@@ -19,15 +19,15 @@ def crop_and_resize(img: Image.Image, size: int, policy: str = "center") -> Imag
               (its eval-time transform before Normalize). Tested against DiME's code.
     "none":   input must already be square; resize only if needed.
     """
-    from torchvision.transforms import functional as TF
+    from torchvision.transforms import functional as F
 
     if policy == "center":
-        return TF.center_crop(TF.resize(img, size), size)
+        return F.center_crop(F.resize(img, size), size)
     if policy == "none":
         w, h = img.size
         if w != h:
             raise ValueError(f"crop policy 'none' requires square images, got {w}x{h}")
-        return img if w == size else TF.resize(img, [size, size])
+        return img if w == size else F.resize(img, [size, size])
     raise ValueError(f"unknown crop policy {policy!r}; expected one of {CROP_POLICIES}")
 
 
@@ -68,17 +68,17 @@ def dime_celeba_augmentation(size: int, random_flip: bool = True, random_crop: b
     size: output side length = the cache resolution (DiME: `RandomResizedCrop(image_size, ...)`).
     torchvision transforms act on CHW tensors and are picklable (spawned DataLoader workers).
     """
-    from torchvision import transforms as T
+    from torchvision.transforms import RandomHorizontalFlip, RandomResizedCrop, Compose
 
     ts = []
     if random_flip:
-        ts.append(T.RandomHorizontalFlip())
+        ts.append(RandomHorizontalFlip())
     if random_crop:
         try:
-            ts.append(T.RandomResizedCrop(size, scale=tuple(crop_scale), antialias=True))
+            ts.append(RandomResizedCrop(size, scale=tuple(crop_scale), antialias=True))
         except TypeError:  # torchvision < 0.13 has no `antialias` (crops only upsample here)
-            ts.append(T.RandomResizedCrop(size, scale=tuple(crop_scale)))
-    return T.Compose(ts) if ts else None
+            ts.append(RandomResizedCrop(size, scale=tuple(crop_scale)))
+    return Compose(ts) if ts else None
 
 
 def train_transform(dataset: str, size: int, augment=None):

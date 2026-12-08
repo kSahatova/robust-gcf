@@ -101,6 +101,7 @@ def test_train_then_generate(ctx):
     config = json.loads((out / "config.json").read_text())
     assert config["vaex"]["x_dim"] == 33 and config["epochs_run"] == 1
     assert "val/psnr" in config["val"] and (out / "samples" / "epoch000.png").exists()
+    assert {f"val/cf_success_r{r}" for r in ("1.0", "0.8", "0.6", "0.4")} <= set(config["val"])
     with pytest.raises(FileExistsError):
         hvae_train.main(["--task", ctx.name, "--outputs-root", str(ctx.outputs_root),
                          "--data-root", str(ctx.data_root), "--model", *TINY_ARGS])
@@ -113,3 +114,22 @@ def test_train_then_generate(ctx):
 
     with pytest.raises(ValueError):
         load_method("hvae", relaxation=1.5)
+
+
+def test_balanced_training_draws_both_classes_equally(ctx, monkeypatch):
+    seen = {}
+    original = hvae_train.BinaryTargetDataModule.train_dataloader
+
+    def record(self):
+        loader = original(self)
+        seen["sampler"] = type(loader.sampler).__name__
+        return loader
+
+    monkeypatch.setattr(hvae_train.BinaryTargetDataModule, "train_dataloader", record)
+    out = hvae_train.main(["--task", ctx.name, "--outputs-root", str(ctx.outputs_root),
+                           "--data-root", str(ctx.data_root), "--epochs", "1", "--batch-size", "4",
+                           "--num-workers", "0", "--accelerator", "cpu", "--balanced",
+                           "--val-relaxations", "0.5", "--model", *TINY_ARGS])
+    config = json.loads((out / "config.json").read_text())
+    assert seen["sampler"] == "WeightedRandomSampler" and config["training"]["balanced"] is True
+    assert "val/cf_success_r0.5" in config["val"]

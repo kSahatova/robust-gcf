@@ -1,20 +1,26 @@
 """Train VAEX, the classifier-conditioned hierarchical VAE, for one task. Run from the repository root:
 
     python -m cf_methods.hvae.train --task celeba_smiling
+    python -m cf_methods.hvae.train --task celeba_young --balanced
     python -m cf_methods.hvae.train --task chestmnist_effusion --model h_dims=[16,32,64,128,256,512]
 
 The recipe is upstream's (VAEX commit 6ca37c4): Adam (lr 1e-3), 50 epochs of batch 32, the
 learning rate times 0.5987 after epochs 10, 20, 30 and 40, no augmentation, loss
-NLL + 100 * KLD_FB (cf_methods/hvae/losses.py), every train image of the task's cache (labels
-are not used). The condition of each image is M0's probability, computed on the fly by the
-frozen classifier, at the cache's 128 px; VAEX itself sees the images upsampled to 129 px.
+NLL + 100 * KLD_FB (cf_methods/hvae/losses.py), every train image of the task's cache in its
+natural class balance (labels are not used). With --balanced, the task's labelled train images
+are drawn class-balanced instead (seeded, with replacement, as for the classifiers): an option
+for imbalanced tasks such as celeba_young, where strong negative conditions are rare. The
+condition of each image is M0's probability, computed on the fly by the frozen classifier, at
+the cache's 128 px; VAEX itself sees the images upsampled to 129 px.
 
-Validation, each epoch: loss terms, PSNR of the reconstructions, and `val/cf_success`: on the
-images M0 calls positive, the fraction whose counterfactual (relaxation 1) M0 calls negative.
+Validation, each epoch: loss terms, PSNR of the reconstructions, and `val/cf_success_r{r}` for each
+relaxation r in --val-relaxations: on the images M0 calls positive, the fraction whose
+counterfactual at relaxation r M0 calls negative. Relaxation is a generation setting
+(`--method-config relaxation=...`), so these curves show which r to generate with.
 
 Output: outputs/hvae/{target}/{variant}/
     model.pt, config.json   the VAEX (load with cf_methods.hvae.model.load_hvae)
-    samples/epochNNN.png    validation inputs, reconstructions, counterfactuals (rows)
+    samples/epochNNN.png    validation inputs, reconstructions, then CFs per relaxation (rows)
     lightning/last.ckpt     Lightning checkpoint (continue with --resume)
     logs/metrics.csv        CSVLogger
 """
@@ -41,16 +47,18 @@ from cf_methods.hvae.model import (MODEL_FILE, TARGET_CLASS, build_vaex, classif
                                    save_hvae, to_vaex)
 from cf_methods.hvae.vaex.data.structures import Inputs
 from robust_gcf.core.task import load_task
-from robust_gcf.training.lit_datamodule import ImageDataModule
+from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
 from robust_gcf.training.utils import trainer_precision
 
 # upstream: gamma ** 4 = 0.1285, the learning rate after the last milestone
 LR_GAMMA, LR_MILESTONES = 0.5987369392383789, (10, 20, 30, 40)
+VAL_RELAXATIONS = (1.0, 0.8, 0.6, 0.4)  # upstream reports 1.0 down to 0.2
 
 
 class LitHVAE(pl.LightningModule):
     def __init__(self, vaex, classifier, lr: float = 1e-3, c_kld: float = 100.0, freebits: float = 1.0,
-                 nll_momentum: float = 0.9, sample_dir=None, n_samples: int = 8):
+                 nll_momentum: float = 0.9, val_relaxations=VAL_RELAXATIONS, sample_dir=None,
+                 n_samples: int = 8):
         super().__init__()
         self.save_hyperparameters(ignore=["vaex", "classifier"])
         self.vaex = vaex
@@ -90,15 +98,19 @@ class LitHVAE(pl.LightningModule):
         self.log_dict({f"val/{k}": v for k, v in losses.items()}, batch_size=len(x))
         self.log("val/psnr", psnr, batch_size=len(x))
 
-        cfs = self.vaex.generate_counterfactual(image, TARGET_CLASS, relaxation=1.0).recon
         positive = log_probs[:, 1] > log_probs[:, 0]
-        if positive.any():
-            cf_log_probs = classifier_log_probs(self.classifier, from_vaex(cfs, x.shape[-1]))
-            success = (cf_log_probs[positive, 0] > cf_log_probs[positive, 1]).float().mean()
-            self.log("val/cf_success", success, batch_size=int(positive.sum()))
+        all_cfs = []
+        for relaxation in self.hparams.val_relaxations:
+            cfs = self.vaex.generate_counterfactual(image, TARGET_CLASS, relaxation=float(relaxation)).recon
+            all_cfs.append(cfs)
+            if positive.any():
+                cf_log_probs = classifier_log_probs(self.classifier, from_vaex(cfs, x.shape[-1]))
+                success = (cf_log_probs[positive, 0] > cf_log_probs[positive, 1]).float().mean()
+                self.log(f"val/cf_success_r{float(relaxation):.1f}", success, batch_size=int(positive.sum()))
         if batch_idx == 0 and self.hparams.sample_dir:
             n = self.hparams.n_samples
-            self._val_samples = torch.cat([image[:n], recon[:n], cfs[:n]]).float().cpu()
+            self._val_samples = torch.cat([image[:n], recon[:n], *(c[:n] for c in all_cfs)]).float().cpu()
+            self._sample_columns = len(image[:n])
 
     def on_validation_epoch_end(self):
         if self._val_samples is None or self.trainer.sanity_checking:
@@ -108,7 +120,7 @@ class LitHVAE(pl.LightningModule):
         folder = Path(self.hparams.sample_dir)
         folder.mkdir(parents=True, exist_ok=True)
         save_image(self._val_samples, folder / f"epoch{self.current_epoch:03d}.png",
-                   nrow=len(self._val_samples) // 3)
+                   nrow=self._sample_columns)
         self._val_samples = None
 
     def configure_optimizers(self):
@@ -140,6 +152,10 @@ def parse_args(argv=None):
     ap.add_argument("--c-kld", type=float, default=100.0)
     ap.add_argument("--freebits", type=float, default=1.0)
     ap.add_argument("--nll-momentum", type=float, default=0.9)
+    ap.add_argument("--val-relaxations", type=float, nargs="+", default=list(VAL_RELAXATIONS),
+                    help="relaxations whose CF success is logged each validation epoch")
+    ap.add_argument("--balanced", action="store_true",
+                    help="draw train images class-balanced by the task's label (default: natural distribution)")
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--precision", default="auto", help="auto: bf16/16-mixed on CUDA, 32-true otherwise")
     ap.add_argument("--accelerator", default="auto")
@@ -162,11 +178,18 @@ def train(args) -> Path:
     pl.seed_everything(args.seed, workers=True)
 
     cache = ctx.cache()
-    dm = ImageDataModule(cache.path, batch_size=args.batch_size, num_workers=args.num_workers, augment=False,
-                         pin_memory=torch.cuda.is_available())
+    loader = dict(batch_size=args.batch_size, num_workers=args.num_workers, augment=False,
+                  pin_memory=torch.cuda.is_available())
+    if args.balanced:
+        dm = BinaryTargetDataModule(cache.path, ctx.target, balance="sampler", sampler_seed=args.seed, **loader)
+    else:
+        dm = ImageDataModule(cache.path, **loader)
     vaex = build_vaex(int(cache.manifest.channels), **dict(args.model))
-    lit = LitHVAE(vaex, ctx.method_classifier("01", two_class=True), lr=args.lr, c_kld=args.c_kld,
-                  freebits=args.freebits, nll_momentum=args.nll_momentum, sample_dir=str(out / "samples"))
+    lit = LitHVAE(vaex, ctx.method_classifier("01", two_class=True), 
+                  lr=args.lr, c_kld=args.c_kld,
+                  freebits=args.freebits, nll_momentum=args.nll_momentum,
+                  val_relaxations=tuple(args.val_relaxations), 
+                  sample_dir=str(out / "samples"))
 
     precision = trainer_precision(args.precision, args.accelerator, prefer_bf16=True)
     trainer = pl.Trainer(
