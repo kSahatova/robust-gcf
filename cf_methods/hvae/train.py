@@ -194,8 +194,9 @@ def train(args) -> Path:
     precision = trainer_precision(args.precision, args.accelerator, prefer_bf16=True)
     trainer = pl.Trainer(
         max_epochs=args.epochs, accelerator=args.accelerator, precision=precision,
-        callbacks=[ModelCheckpoint(dirpath=out / "lightning", save_last=True, save_top_k=0,
-                                   enable_version_counter=False)],
+        callbacks=[ModelCheckpoint(dirpath=out / "lightning", save_last=True, 
+                                   save_top_k=2, monitor='val/loss', 
+                                   every_n_epochs=5, enable_version_counter=False)],
         logger=CSVLogger(save_dir=str(out), name="logs", version=""),
         limit_train_batches=args.limit_train_batches, limit_val_batches=args.limit_val_batches)
     trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if args.resume and last_ckpt.exists() else None)
