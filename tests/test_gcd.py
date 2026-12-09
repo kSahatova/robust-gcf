@@ -7,7 +7,8 @@ from torch import nn
 
 from cf_methods.gcd.autoencoder import DiffusionAutoencoder
 from cf_methods.gcd.diffae.model import BeatGANsAutoencConfig
-from cf_methods.gcd.find_direction import check_direction, sample_shifts, saved_source_index, search_directions
+from cf_methods.gcd.find_direction import (choose_direction, flip_rates, h_directions, run_selection, sample_shifts,
+                                          search_directions, split_images)
 from cf_methods.gcd.losses import counterfactual_loss
 from cf_methods.gcd.proxy import train_proxy
 from cf_methods.gcd.wrapper import GCD
@@ -75,6 +76,7 @@ class FakeAutoencoder:
     def __init__(self, image_size=8):
         self.image_size = image_size
         self.seen_sizes = []
+        self.n_rendered = 0
 
     def encode(self, x):
         return torch.cat([x.mean((1, 2, 3))[:, None], torch.zeros(len(x), 3)], dim=1)
@@ -84,6 +86,7 @@ class FakeAutoencoder:
         return torch.zeros_like(x)
 
     def render(self, noise, semantic, steps):
+        self.n_rendered += len(semantic)
         return semantic[:, 0].view(-1, 1, 1, 1).expand_as(noise).clamp(-1, 1)
 
 
@@ -123,35 +126,73 @@ def test_gcd_is_found_by_name():
 def test_sample_shifts_have_norms_up_to_the_radius():
     norms = sample_shifts(2000, 512, 4.0, "cpu").norm(dim=1)
     assert norms.max() <= 4.0 + 1e-4 and abs(norms.mean() - 2.0) < 0.15
+    same_seed = [sample_shifts(5, 8, 1.0, "cpu", torch.Generator().manual_seed(3)) for _ in range(2)]
+    assert torch.equal(*same_seed)
 
 
-def test_direction_search_finds_the_known_direction(tmp_path):
-    torch.manual_seed(0)
+def test_split_images_is_seeded_and_disjoint():
+    sources, selection, heldout = split_images(list(range(20)), 3, 10, seed=1)
+    assert (len(sources), len(selection), len(heldout)) == (3, 10, 7)
+    assert sorted(sources + selection + heldout) == list(range(20))
+    assert split_images(list(range(20)), 3, 10, seed=1) == (sources, selection, heldout)
+
+
+def test_direction_search_finds_the_known_direction_and_resumes(tmp_path):
     method = fake_gcd(lpips_weight=0.1)
     source = torch.full((1, 3, 8, 8), 0.2)
-    directions = search_directions(method, source, n_iterations=2, n_samples=2048, radius=1.0,
-                                   save_to=tmp_path / "search.pt", source_cache_index=7)
     known = torch.tensor([-1.0, 0.0, 0.0, 0.0])  # lowers the fake classifier's logit
-    assert directions.shape == (2, 4)
+    save_to = tmp_path / "source0.pt"
+    settings = dict(n_samples=2048, radius=1.0, save_to=save_to, source_cache_index=7)
+    first, _ = search_directions(method, source, n_iterations=1, **settings)
+    directions, proxy = search_directions(method, source, n_iterations=2, **settings)  # continues
+    assert directions.shape == (2, 4) and torch.equal(directions[0], first[0])
     assert nn.functional.cosine_similarity(directions[-1], known, dim=0) > 0.9
-    saved = torch.load(tmp_path / "search.pt", weights_only=True)
-    assert len(saved["shifts"]) == 4096 and torch.equal(saved["directions"], directions)
-    assert saved_source_index(saved, tmp_path / "unused.json") == 7
+    saved = torch.load(save_to, weights_only=True)
+    assert len(saved["shifts"]) == 4096 and saved["source_cache_index"] == 7
+    uninterrupted, _ = search_directions(method, source, n_iterations=2, n_samples=2048, radius=1.0)
+    assert torch.allclose(uninterrupted, directions, atol=1e-5)
+    with pytest.raises(ValueError):
+        search_directions(method, source, n_iterations=2, **{**settings, "source_cache_index": 8})
 
 
-def test_saved_source_index_of_an_older_search(tmp_path):
-    (tmp_path / "direction.json").write_text('{"source": {"cache_index": 5}}')
-    assert saved_source_index({"directions": None}, tmp_path / "direction.json") == 5
+class QuadraticProxy(nn.Module):
+    """logit = b . x + x^T diag(curvature) x / 2, with a constant LPIPS."""
+
+    def __init__(self):
+        super().__init__()
+        self.b = nn.Parameter(torch.tensor([0.0, 1.0, 0.0, 0.0]))
+        self.curvature = torch.tensor([0.1, -3.0, 2.0, 0.5])
+
+    def forward(self, x):
+        return x @ self.b + 0.5 * (x ** 2 * self.curvature).sum(1), torch.zeros(len(x))
 
 
-def test_check_direction_reports_flips():
-    method, known = fake_gcd(), torch.tensor([-1.0, 0.0, 0.0, 0.0])
-    images = torch.full((2, 3, 8, 8), 0.45)
-    summary, per_image = check_direction(method, known, images)
-    assert summary["flip_rate"] == 1.0 and len(per_image) == 2
-    assert summary["mean_smallest_flip_step"] == pytest.approx(0.5)
-    summary, _ = check_direction(method, -known, images)
-    assert summary["flip_rate"] == 0.0 and summary["mean_smallest_flip_step"] is None
+def test_h_directions_by_eigenvalue_magnitude_signed_to_lower_the_logit():
+    vectors, values = h_directions(QuadraticProxy(), 4, 2, max_step=1.0)
+    assert torch.allclose(values, torch.tensor([-3.0, 2.0]))
+    assert torch.allclose(vectors[0], torch.tensor([0.0, -1.0, 0.0, 0.0]))  # +e1 would raise the linear term
+    assert torch.allclose(vectors[1].abs(), torch.tensor([0.0, 0.0, 1.0, 0.0]))
+
+
+def test_selection_keeps_g_and_the_best_h_directions_and_resumes(tmp_path):
+    method = fake_gcd()
+    images = torch.linspace(0.2, 0.5, 6).view(-1, 1, 1, 1).expand(6, 3, 8, 8)  # fake logits 10 * (0.2 ... 0.5)
+    semantic, noise = method.encode(images)
+    directions = torch.tensor([[-1.0, 0, 0, 0],   # g: every image flips
+                               [1.0, 0, 0, 0],    # g: none flips
+                               [-0.1, 0, 0, 0],   # h: flips the images below 0.3 at step 3
+                               [0.5, 0, 0, 0]])   # h: none flips
+    is_g = torch.tensor([True, True, False, False])
+    settings = dict(steps=torch.tensor([1.0, 3.0]), n_round1=4, n_keep_h=1, save_to=tmp_path / "selection.pt")
+    logits, kept = run_selection(method, directions, is_g, semantic, noise, **settings)
+    assert kept.tolist() == [True, True, True, False]
+    assert not logits[:4].isnan().any() and logits[4:, 3].isnan().all()  # the dropped h-direction skips round 2
+    assert torch.allclose(flip_rates(logits), torch.tensor([1.0, 0.0, 2 / 6, 0.0]))
+    assert choose_direction(logits, kept) == 0
+
+    method._autoencoder.n_rendered = 0
+    again, _ = run_selection(method, directions, is_g, semantic, noise, **settings)
+    assert method._autoencoder.n_rendered == 0 and torch.equal(again.nan_to_num(), logits.nan_to_num())
 
 
 def test_wrapper_resizes_to_the_autoencoder_and_back():

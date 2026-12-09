@@ -33,16 +33,18 @@ and its renders back to 128 px, so M0, LPIPS and the stored CFs stay at 128 px.
 From the repository root, once per task:
 
 ```
-python -m cf_methods.gcd.find_direction --task celeba_smiling --render-steps 20
-python scripts/generate_cfs.py --method gcd --task celeba_smiling --max-images 8 \
-    --method-config render_steps=20 n_step_sizes=32
+python -m cf_methods.gcd.find_direction --task celeba_smiling
+python scripts/generate_cfs.py --method gcd --task celeba_smiling --max-images 8     --method-config render_steps=20 n_step_sizes=32
 python scripts/evaluate_cfs.py --task celeba_smiling --methods gcd
 ```
 
-`find_direction` keeps the direction of the last iteration and reports, without choosing anything,
-how it does on 16 other validation images (`direction.json`, key `validation`).
-`--reuse-search --overwrite` takes the directions from an existing `search.pt` and only repeats
-that check, without a new search.
+`find_direction` runs the 5-source protocol (details in its docstring): a search per source image
+from the validation split, its g-direction and top 3 h-directions as candidates, a two-round
+selection by flip rate on 128 other validation images, and a held-out check of the frozen direction
+on 64 more. `direction.json` keeps every candidate's flip rate and the agreement between the
+sources' g-directions (`source_sensitivity`). Each stage is saved as it is computed, so rerunning
+the same command resumes an interrupted run. Estimated cost on a T4 at 20 render steps: about
+13 h per CelebA task and 34 h for ChestMNIST, mostly the 5 searches.
 
 The paper's line search picks the step with the lowest `logit + LPIPS`. With M0's logits, that is
 usually near the largest step (3), well past the first flip. Each image's `smallest_flip_step` is
