@@ -215,8 +215,9 @@ class PerturbationSpec(Schema):
 
     x' = clip(x + sigma * z, 0, 1), z ~ N(0, 1) per pixel and channel, drawn from
     default_rng([seed, eval_id, draw]): the same z for every sigma (only the size changes).
-    An image is kept only if M0 still predicts positive (p' >= threshold) and
-    |p' - p| < max_prob_change.
+    An image is kept only if M0 still predicts positive and |p' - p| < max_prob_change, with p
+    the centered probability sigmoid(z - log(t / (1 - t))) (threshold 0.5), in fp32, at every
+    one of `levels` (built together, so all copies of a task hold the same images).
     """
 
     dataset: DatasetName
@@ -227,9 +228,12 @@ class PerturbationSpec(Schema):
     seed: int
     draw: int = 0
     max_prob_change: float = 0.05
-    classifier_threshold: float
+    probability: Literal["centered"] = "centered"
+    classifier_threshold: float  # t of the raw M0; the centered threshold is 0.5
+    levels: List[float]  # sigmas built together with this one (this sigma included)
     n_evalset: int  # images in the evaluation set
-    n_kept: int  # of those, passing the filter
+    n_pass_level: int  # of those, passing the filter at this sigma
+    n_kept: int  # of those, passing at every level: the images stored
     format_version: int = 1
 
 

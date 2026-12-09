@@ -4,17 +4,24 @@ Noise:  x' = clip(x + sigma * z, 0, 1), z ~ N(0, 1) per pixel and channel, on th
         grid (128 px, what M0 sees). z comes from default_rng([seed, eval_id, draw]), so an image
         gets the same z whatever the batch, and the same z for every sigma: levels differ only
         in size, not in direction.
-Filter: an image is kept only if M0 still predicts positive (p' >= t) and |p' - p| < 0.05
-        (experimental setup, section 2).
+Filter: an image is kept only if M0 still predicts positive and |p' - p| < 0.05 (experimental
+        setup, section 2), with p the *centered* probability sigmoid(z - log(t / (1 - t))) of M0
+        in fp32: the ThresholdCentered wrapper every CF method sees, so the threshold is 0.5.
+        For t = 0.5 this is the raw p; for celeba_young (t = 0.834) |dp| differs from the raw one.
 
 Choosing the levels (decision log 2026-12-09): `sweep_sigma` records, per sigma, the share of
 (image, draw) pairs passing the filter; `choose_sigma_max` takes the largest sigma, going up
-from the smallest, at which at least 90% pass. E1 runs at sigma = 0.01 and sigma_max.
+from the smallest, at which at least 90% pass. E1 runs at sigma_max / 2 and sigma_max (decision log
+2026-12-09: for CelebA sigma_max is 0.01 itself, for ChestMNIST 0.01 fails).
+
+The levels of a task are built together and keep the same images: those passing the filter at
+every level (decision log 2026-12-09), so comparisons across levels use one image set.
 
 Layout: outputs/evalsets/{dataset}/{target}/
     sigma_sweep.csv                 one row per sigma (pass rate, |dp| statistics)
     perturbed/{name}/               name = "gaussian_{sigma}", also the CFs' `inputs` name
-        manifest.parquet            EvalItem rows of the kept images, + p_perturbed
+        manifest.parquet            EvalItem rows of the kept images, + p_centered (clean),
+                                    p_centered_perturbed
         images.npy                  float32 (N, C, R, R) in [0, 1]: not uint8, because
                                     sigma = 0.005 is about one gray level and rounding would change it
         perturbation.json           PerturbationSpec, written last (marks a complete copy)
@@ -22,7 +29,7 @@ Layout: outputs/evalsets/{dataset}/{target}/
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -31,6 +38,7 @@ import torch
 from robust_gcf.core.paths import evalset_dir
 from robust_gcf.core.schemas import PerturbationSpec
 from robust_gcf.core.task import pick_device
+from robust_gcf.models import ThresholdCentered
 from robust_gcf.data.evalset import EvalSet, load_evalset
 
 SIGMAS = (0.005, 0.01, 0.02, 0.03, 0.05)
@@ -62,18 +70,27 @@ def add_gaussian_noise(x: np.ndarray, eval_ids: Sequence[int], sigma: float, see
     return np.clip(x + sigma * z, 0.0, 1.0).astype(np.float32)
 
 
-def passes_filter(p_clean: np.ndarray, p_perturbed: np.ndarray, threshold: float,
+def passes_filter(p_clean: np.ndarray, p_perturbed: np.ndarray, threshold: float = 0.5,
                   max_prob_change: float = MAX_PROB_CHANGE) -> np.ndarray:
-    """M0's prediction unchanged and |p' - p| < max_prob_change (every factual is predicted positive)."""
+    """M0's prediction unchanged and |p' - p| < max_prob_change, for centered probabilities
+    (threshold 0.5)."""
     same_prediction = (p_perturbed >= threshold) == (p_clean >= threshold)
     return same_prediction & (np.abs(p_perturbed - p_clean) < max_prob_change)
 
 
 @torch.no_grad()
 def predict_proba(classifier, images: np.ndarray, batch_size: int = 64) -> np.ndarray:
-    device = next(classifier.parameters()).device
+    """sigmoid(classifier(x)) in fp32: the raw p for M0, the centered p for ThresholdCentered(M0)."""
+    weights = next(classifier.parameters())
+    if weights.dtype != torch.float32 or images.dtype != np.float32:
+        raise TypeError(f"expected fp32 weights and images, got {weights.dtype} and {images.dtype}")
     batches = torch.from_numpy(images).split(batch_size)
-    return torch.cat([classifier.predict_proba(b.to(device)).cpu() for b in batches]).numpy()
+    return torch.cat([torch.sigmoid(classifier(b.to(weights.device)).float()).cpu() for b in batches]).numpy()
+
+
+def centered_classifier(ctx, device=None):
+    """M0 with its threshold moved to logit 0, as every CF method sees it (eval mode, fp32)."""
+    return ThresholdCentered(ctx.classifier(pick_device(device))).eval()
 
 
 def sweep_sigma(ctx, sigmas: Sequence[float] = SIGMAS, seed: int = 0, n_draws: int = 10,
@@ -81,10 +98,10 @@ def sweep_sigma(ctx, sigmas: Sequence[float] = SIGMAS, seed: int = 0, n_draws: i
     """Share of (image, draw) pairs passing the filter, per sigma, on the evaluation set.
 
     Several draws per image make the share less noisy with 50 images; draw 0 is the one
-    `build_perturbed_set` stores.
+    `build_perturbed_sets` stores.
     """
     evalset = load_evalset(ctx)
-    classifier = ctx.classifier(pick_device(device))
+    classifier = centered_classifier(ctx, device)
     x = evalset.tensor().numpy()
     p_clean = predict_proba(classifier, x)
     rows = []
@@ -92,7 +109,7 @@ def sweep_sigma(ctx, sigmas: Sequence[float] = SIGMAS, seed: int = 0, n_draws: i
         passed, changes = [], []
         for draw in range(n_draws):
             p = predict_proba(classifier, add_gaussian_noise(x, evalset.eval_ids, sigma, seed, draw))
-            passed.append(passes_filter(p_clean, p, ctx.threshold))
+            passed.append(passes_filter(p_clean, p))
             changes.append(np.abs(p - p_clean))
         passed, changes = np.concatenate(passed), np.concatenate(changes)
         rows.append({"sigma": sigma, "n_images": len(evalset), "n_draws": n_draws, "n_pass": int(passed.sum()),
@@ -112,29 +129,37 @@ def choose_sigma_max(sweep: pd.DataFrame, min_pass_rate: float = MIN_PASS_RATE) 
     return sigma_max
 
 
-def build_perturbed_set(ctx, sigma: float, seed: int = 0, device=None, overwrite: bool = False) -> Path:
-    """Store the Gaussian copy of the evaluation set at `sigma` (draw 0), kept images only."""
-    out = perturbed_dir(ctx, perturbed_name(sigma))
-    if (out / SPEC).exists() and not overwrite:
-        raise FileExistsError(f"{out} already holds a perturbed set; pass overwrite=True to replace it")
+def build_perturbed_sets(ctx, sigmas: Sequence[float], seed: int = 0, device=None,
+                         overwrite: bool = False) -> List[Path]:
+    """Store the Gaussian copies of the evaluation set at `sigmas` (draw 0). Every copy holds
+    the same images: those passing the filter at *every* level, so levels compare like for like."""
+    outs = [perturbed_dir(ctx, perturbed_name(sigma)) for sigma in sigmas]
+    for out in outs:
+        if (out / SPEC).exists() and not overwrite:
+            raise FileExistsError(f"{out} already holds a perturbed set; pass overwrite=True to replace it")
     evalset = load_evalset(ctx)
-    classifier = ctx.classifier(pick_device(device))
+    classifier = centered_classifier(ctx, device)
     x = evalset.tensor().numpy()
-    x_perturbed = add_gaussian_noise(x, evalset.eval_ids, sigma, seed)
-    p_perturbed = predict_proba(classifier, x_perturbed)
-    keep = passes_filter(predict_proba(classifier, x), p_perturbed, ctx.threshold)
+    p_clean = predict_proba(classifier, x)
+    x_perturbed = [add_gaussian_noise(x, evalset.eval_ids, sigma, seed) for sigma in sigmas]
+    p_perturbed = [predict_proba(classifier, xp) for xp in x_perturbed]
+    passed = [passes_filter(p_clean, p) for p in p_perturbed]
+    keep = np.logical_and.reduce(passed)
 
-    manifest = evalset.items.loc[keep].reset_index(drop=True)
-    manifest = manifest.assign(perturbation_id=1, perturbation="gaussian", perturbation_param=sigma,
-                               perturbation_seed=seed, p_perturbed=p_perturbed[keep])
-    out.mkdir(parents=True, exist_ok=True)
-    (out / SPEC).unlink(missing_ok=True)  # incomplete until the spec is rewritten
-    manifest.to_parquet(out / MANIFEST, index=False)
-    np.save(out / IMAGES, x_perturbed[keep])
-    PerturbationSpec(dataset=ctx.dataset, target=ctx.name, name=perturbed_name(sigma), sigma=sigma,
-                     seed=seed, max_prob_change=MAX_PROB_CHANGE, classifier_threshold=ctx.threshold,
-                     n_evalset=len(evalset), n_kept=int(keep.sum())).save(out / SPEC)
-    return out
+    for out, sigma, xp, p, passed_here in zip(outs, sigmas, x_perturbed, p_perturbed, passed):
+        manifest = evalset.items.loc[keep].reset_index(drop=True)
+        manifest = manifest.assign(perturbation_id=1, perturbation="gaussian", perturbation_param=sigma,
+                                   perturbation_seed=seed, p_centered=p_clean[keep],
+                                   p_centered_perturbed=p[keep])
+        out.mkdir(parents=True, exist_ok=True)
+        (out / SPEC).unlink(missing_ok=True)  # incomplete until the spec is rewritten
+        manifest.to_parquet(out / MANIFEST, index=False)
+        np.save(out / IMAGES, xp[keep])
+        PerturbationSpec(dataset=ctx.dataset, target=ctx.name, name=perturbed_name(sigma), sigma=sigma,
+                         seed=seed, max_prob_change=MAX_PROB_CHANGE, classifier_threshold=ctx.threshold,
+                         levels=list(sigmas), n_evalset=len(evalset), n_pass_level=int(passed_here.sum()),
+                         n_kept=int(keep.sum())).save(out / SPEC)
+    return outs
 
 
 class PerturbedSet:

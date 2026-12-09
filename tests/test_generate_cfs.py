@@ -15,8 +15,9 @@ from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.core.task import load_task
 from robust_gcf.data.datasets import build_cache
 from robust_gcf.data.evalset import build_evalset, load_evalset, reduce_evalset
-from robust_gcf.data.perturbations import (PerturbedSet, add_gaussian_noise, build_perturbed_set,
-                                           choose_sigma_max, passes_filter, sweep_sigma)
+from robust_gcf.data.perturbations import (PerturbedSet, add_gaussian_noise, build_perturbed_sets,
+                                           centered_classifier, choose_sigma_max, passes_filter,
+                                           predict_proba, sweep_sigma)
 from robust_gcf.data.raw import get_reader
 from robust_gcf.models import build_classifier, save_classifier
 
@@ -135,7 +136,7 @@ def test_noise_is_seeded_per_image_and_shared_across_sigmas():
 def test_filter_and_sigma_max():
     p_clean = np.array([0.9, 0.9, 0.9, 0.52])
     p_perturbed = np.array([0.88, 0.96, 0.86, 0.48])  # ok, |dp| too large, ok, prediction flipped
-    assert passes_filter(p_clean, p_perturbed, threshold=0.5).tolist() == [True, False, True, False]
+    assert passes_filter(p_clean, p_perturbed).tolist() == [True, False, True, False]
     sweep = pd.DataFrame({"sigma": [0.005, 0.01, 0.02, 0.03], "pass_rate": [1.0, 0.95, 0.85, 0.92]})
     assert choose_sigma_max(sweep) == 0.01  # stops at the first level below 90%
     assert choose_sigma_max(sweep.assign(pass_rate=0.5)) is None
@@ -143,9 +144,18 @@ def test_filter_and_sigma_max():
 
 def test_cfs_from_a_perturbed_copy(ctx):
     sweep = sweep_sigma(ctx, sigmas=[0.01, 0.5], n_draws=2, device="cpu")
-    assert sweep["n_pass"].tolist()[0] == 2 * N_IMAGES and sweep["pass_rate"].iloc[1] < 1
-    out = build_perturbed_set(ctx, 0.01, device="cpu")
-    copy = PerturbedSet(out)
+    assert sweep["n_pass"].tolist()[0] == 2 * N_IMAGES  # untrained M0: rejection is tested in test_filter...
+    assert (sweep["max_abs_dp"].diff().dropna() > 0).all()  # larger sigma, larger change
+    out, out_large = build_perturbed_sets(ctx, [0.01, 0.5], device="cpu")
+    copy, copy_large = PerturbedSet(out), PerturbedSet(out_large)
+    assert np.array_equal(copy.eval_ids, copy_large.eval_ids)  # same images at every level
+    assert copy.spec.n_kept <= min(copy.spec.n_pass_level, copy_large.spec.n_pass_level)
+    # filter on the centered probability: threshold 0.01 -> 0.5, same as ThresholdCentered(M0)
+    centered = centered_classifier(ctx, "cpu")
+    clean_p = predict_proba(centered, load_evalset(ctx).tensor().numpy())
+    assert np.allclose(copy.items["p_centered"], clean_p[np.isin(load_evalset(ctx).eval_ids, copy.eval_ids)])
+    assert np.allclose(copy.items["p_centered_perturbed"], predict_proba(centered, copy.images))
+    assert copy.spec.probability == "centered"
     assert out.name == "gaussian_0.01" and len(copy) == copy.spec.n_kept == N_IMAGES
     clean = load_evalset(ctx).tensor().numpy()
     assert 0 < np.abs(copy.images - clean).max() and np.abs(copy.images - clean).std() < 0.02
