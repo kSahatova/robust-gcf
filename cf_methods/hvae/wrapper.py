@@ -25,6 +25,7 @@ def build_method(**settings) -> "HVAE":
 class HVAE(CFMethod):
     name = "hvae"
     value_range = "01"
+    stochastic = True  # samples the latents
 
     def __init__(self, relaxation: float = 1.0):
         if not 0 <= relaxation <= 1:

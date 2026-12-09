@@ -58,7 +58,18 @@ class SmallMinusOneOne(CFMethod):
     def generate_batch(self, x):
         self._input_min, self._input_shape = x.min().item(), tuple(x.shape)
         self._logits_shape = tuple(self.classifier(x).shape)
-        return x, [{"noise": torch.rand(()).item()} for _ in x]
+        return x, [{"noise": 0.0} for _ in x]
+
+
+class Noisy(CFMethod):
+    """Stochastic: adds noise from torch's global generator and records its first draw."""
+    name = "noisy"
+    stochastic = True
+
+    def generate_batch(self, x):
+        self._batch_sizes = getattr(self, "_batch_sizes", []) + [len(x)]
+        noise = torch.rand_like(x)
+        return (x + 0.1 * noise).clamp(0, 1), [{"draw": noise.flatten()[0].item()} for _ in x]
 
 
 def test_identity_returns_the_factuals(ctx, caplog):
@@ -76,17 +87,32 @@ def test_identity_returns_the_factuals(ctx, caplog):
         generate_cfs(Identity(), ctx, device="cpu")
 
 
-def test_method_conventions_and_seeding(ctx):
+def test_method_conventions(ctx):
     method = SmallMinusOneOne()
     out = generate_cfs(method, ctx, seed=1, batch_size=2, device="cpu")
-    assert method._input_shape == (2, 3, 32, 32) and method._input_min < 0
+    assert method._input_shape == (2, 3, 32, 32) and method._input_min < 0  # deterministic: batched
     assert method._logits_shape == (2, 2)
     cfs = np.load(out / "cfs.npy")
     assert cfs.shape == (N_IMAGES, 3, RESOLUTION, RESOLUTION) and cfs.min() >= 0 and cfs.max() <= 1
+    assert "deterministic" in json.loads((out / "config.json").read_text())["seeding"]
 
-    extras = pd.read_parquet(out / "meta.parquet")["extras"].tolist()
-    generate_cfs(method, ctx, seed=1, batch_size=2, device="cpu", overwrite=True)
-    assert pd.read_parquet(out / "meta.parquet")["extras"].tolist() == extras
+
+def test_stochastic_methods_are_seeded_per_image(ctx):
+    def draws(**kwargs):
+        method = Noisy()
+        out = generate_cfs(method, ctx, device="cpu", overwrite=True, **kwargs)
+        meta = pd.read_parquet(out / "meta.parquet")
+        return method, dict(zip(meta["eval_id"], meta["extras"].map(lambda e: json.loads(e)["draw"])))
+
+    method, reference = draws(seed=0, batch_size=3)
+    assert set(method._batch_sizes) == {1}  # one image at a time
+    assert len(set(reference.values())) == N_IMAGES  # images get different draws
+    assert draws(seed=0, batch_size=1)[1] == reference  # batch size does not matter
+    assert draws(seed=1, batch_size=3)[1] != reference  # the run seed does
+
+    out = build_perturbed_sets(ctx, [0.01], device="cpu")[0]
+    perturbed = draws(seed=0, inputs="gaussian_0.01")[1]  # same draws as the clean run
+    assert perturbed == {i: reference[i] for i in PerturbedSet(out).eval_ids}
 
 
 def test_success_means_p_cf_below_the_threshold(ctx):

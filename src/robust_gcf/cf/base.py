@@ -20,7 +20,11 @@ Contract:
   * `generate_batch` receives factuals in `value_range`, shape (B, C, R, R) with
     R = `resolution` (None: the evaluation-set resolution, 128), and returns CFs in the same
     range and shape, optionally with one JSON-serializable extras dict per image.
-  * Randomness comes from torch's global generator, seeded once by `generate_cfs`.
+  * Randomness comes from torch's global generator. A method that draws random numbers sets
+    `stochastic = True`: `generate_cfs` then explains it one image at a time and seeds torch
+    from (run seed, eval_id) before each image, so an image gets the same draws whatever the
+    batch, the input set (clean or perturbed) or the images left out (needed for E1).
+    Deterministic methods run in batches.
   * `self.classifier` is M0 in the method's convention with the decision threshold moved to
     logit 0 (ThresholdCentered): a method's own argmax / `z > 0` / `p > 0.5` decision agrees
     with the stored threshold. Validity is judged afterwards on the raw M0, not by the method.
@@ -44,6 +48,7 @@ class CFMethod(ABC):
     value_range: str = "01"  # "01" | "-11"
     two_class: bool = False  # classifier returns (B, 2) logits [0, z'] instead of z'
     resolution: Optional[int] = None  # None = evaluation-set resolution
+    stochastic: bool = False  # draws random numbers: run one image at a time, seeded by eval_id
 
     def setup(self, ctx, classifier: torch.nn.Module, device: torch.device) -> None:
         """Load checkpoints etc. Called once before generation."""

@@ -54,6 +54,7 @@ class FlatLogit(nn.Module):
 
 class DiME(CFMethod):
     name = "dime"
+    stochastic = True  # forward noising and DDPM sampling
     value_range = "-11"
     resolution = 128
 

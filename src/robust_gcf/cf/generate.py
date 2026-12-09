@@ -36,8 +36,10 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     """Explain the images of `inputs` (the first `max_images`; default all) with `method`.
     Returns the output folder.
 
-    `seed` is set once before the first batch: a stochastic method gives the same CFs again
-    for the same seed and batch size (both recorded in config.json).
+    Seeding: a stochastic method (`method.stochastic`) is run one image at a time, with torch
+    seeded by `image_seed(seed, eval_id)` before each image, so an image's CF does not depend on
+    the batch size, its position in the run, or the input set (clean or perturbed). Deterministic
+    methods run in batches of `batch_size`.
     """
     if ctx.variant != "m0":
         raise ValueError(f"CFs are made with M0 only, got classifier variant {ctx.variant!r}")
@@ -57,7 +59,6 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     raw_classifier = ctx.classifier(device)
     log.info(f"method ready in {_duration(time.perf_counter() - started_setup)}")
 
-    torch.manual_seed(seed)
     started_run = time.perf_counter()
     cf_batches, records = [], []
     # the bar shows on a terminal only; log messages are printed above it while it runs
@@ -68,16 +69,17 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
             method_input = _method_input(method, ctx, evalset, positions).to(device)
 
             started = time.perf_counter()
-            method_output, extras = _run_batch(method, method_input)
+            eval_ids = evalset.eval_ids[positions]
+            method_output, extras = _run_seeded(method, method_input, eval_ids, seed)
             seconds_per_image = (time.perf_counter() - started) / len(positions)
 
             cfs = _to_evalset_format(method_output, method.value_range, factuals.shape[-1])
             p_factual = raw_classifier.predict_proba(factuals).tolist()
             p_cf = raw_classifier.predict_proba(cfs).tolist()
-            for i, position in enumerate(positions):
+            for i in range(len(positions)):
                 records.append(CFRecord(
                     method=method.name, dataset=ctx.dataset, target=ctx.name, inputs=inputs,
-                    eval_id=int(evalset.eval_ids[position]), success=p_cf[i] < ctx.threshold,
+                    eval_id=int(eval_ids[i]), success=p_cf[i] < ctx.threshold,
                     p_factual=p_factual[i], p_cf=p_cf[i], runtime_s=seconds_per_image, extras=extras[i]))
             cf_batches.append(cfs.cpu().numpy())
 
@@ -91,6 +93,7 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     save_cfs(out_dir, np.concatenate(cf_batches), records, config={
         "method": method.name, "method_config": method.config(), "dataset": ctx.dataset,
         "target": ctx.name, "inputs": inputs, "threshold": ctx.threshold, "seed": seed,
+        "seeding": "per image (seed * 1000003 + eval_id)" if method.stochastic else "none (deterministic)",
         "batch_size": batch_size})
     log.info(f"done in {_duration(time.perf_counter() - started_run)}: validity {n_flipped / n_images:.3f}, "
              f"saved to {out_dir}")
@@ -120,6 +123,24 @@ def _method_input(method: CFMethod, ctx: TaskContext, evalset, positions) -> tor
             x = F.interpolate(x, size=(method.resolution, method.resolution), mode="bilinear",
                               align_corners=False, antialias=True)
     return to_minus_one_one(x) if method.value_range == "-11" else x
+
+
+def image_seed(seed: int, eval_id: int) -> int:
+    """torch seed for one image of a stochastic method: fixed by the run seed and the eval_id."""
+    return seed * 1_000_003 + int(eval_id)
+
+
+def _run_seeded(method: CFMethod, x: torch.Tensor, eval_ids, seed: int):
+    """A batch at once (deterministic methods) or image by image, each seeded by its eval_id."""
+    if not method.stochastic:
+        return _run_batch(method, x)
+    cfs, extras = [], []
+    for i, eval_id in enumerate(eval_ids):
+        torch.manual_seed(image_seed(seed, eval_id))
+        cf, extra = _run_batch(method, x[i:i + 1])
+        cfs.append(cf)
+        extras.extend(extra)
+    return torch.cat(cfs), extras
 
 
 def _run_batch(method: CFMethod, x: torch.Tensor):
