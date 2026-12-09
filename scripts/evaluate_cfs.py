@@ -81,9 +81,14 @@ def main():
             tables.append(per_image)
             summaries.append({"method": method, "inputs": inputs, **summary})
 
+            # CFs and per_image rows share one order; factuals are found by eval_id, since a CF set
+            # may cover only some images of its input set (--same-images-as)
             shown = np.arange(min(args.n_show, len(per_image)))
-            fig = plot_examples(load_inputs(ctx, inputs).tensor(shown).numpy(), load_cfs(cfs_folder)[0][shown],
-                                per_image.iloc[shown], f"{label}, {args.task}")
+            input_set = load_inputs(ctx, inputs)
+            position_of = {eval_id: i for i, eval_id in enumerate(input_set.eval_ids)}
+            factuals = input_set.tensor([position_of[i] for i in per_image["eval_id"].iloc[shown]]).numpy()
+            fig = plot_examples(factuals, load_cfs(cfs_folder)[0][shown], per_image.iloc[shown],
+                                f"{label}, {args.task}")
             fig.savefig(out / f"examples_{inputs}_{method}.png", dpi=120)
             plt.close(fig)
 
