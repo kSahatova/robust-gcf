@@ -1,7 +1,12 @@
 """GCD as a `CFMethod`: move each image's semantic latent along one fixed, global direction.
 
-Per image: encode, render the image at a grid of step sizes along the direction, return the one
-with the lowest counterfactual loss (paper, Eq. 5 and Algorithm 3).
+Per image: encode, render the image at a grid of step sizes along the direction, and pick one:
+    selection="first_flip" (default): the smallest step with centered logit <= -margin, refined by
+        `n_refine` bisection steps between it and the grid step before. LPIPS to the factual grows
+        with the step, so this is the most faithful CF that flips (decision log 2026-12-09).
+        If no step gets there, the lowest-logit image (not a valid CF).
+    selection="loss": the lowest counterfactual loss logit + lpips_weight * LPIPS (paper, Eq. 5 and
+        Algorithm 3). The logit is unbounded below, so this overshoots far past the flip.
 
 Resolution: factuals, CFs, the classifier and LPIPS are at 128 px. The DiffAE runs at its own
 resolution (CelebA 128, CheXpert 224): `encode` resizes up to it, `render` resizes back.
@@ -54,9 +59,13 @@ class GCD(CFMethod):
 
     def __init__(self, n_step_sizes: int = 128, max_step_size: float = 3.0, lpips_weight: float = 1.0,
                  encode_steps: int = ENCODE_STEPS, render_steps: int = RENDER_STEPS,
-                 render_batch_size: int = 64):
+                 render_batch_size: int = 64, selection: str = "first_flip", margin: float = 0.0,
+                 n_refine: int = 6):
+        if selection not in ("first_flip", "loss"):
+            raise ValueError(f"selection must be 'first_flip' or 'loss', got {selection!r}")
         self.n_step_sizes, self.max_step_size = n_step_sizes, max_step_size
         self.lpips_weight = lpips_weight
+        self.selection, self.margin, self.n_refine = selection, margin, n_refine
         self.encode_steps, self.render_steps = encode_steps, render_steps
         self.render_batch_size = render_batch_size
 
@@ -91,13 +100,40 @@ class GCD(CFMethod):
         candidates = self.render(noise, semantic + step_sizes[:, None] * direction)
         logits, distances = self.score(candidates, factual)
 
-        best = counterfactual_loss(logits, distances, weight_lpips=self.lpips_weight).argmin().item()
+        if self.selection == "loss":
+            best = counterfactual_loss(logits, distances, weight_lpips=self.lpips_weight).argmin().item()
+            step, cf, logit, distance = step_sizes[best].item(), candidates[best], logits[best], distances[best]
+        else:
+            step, cf, logit, distance = self.first_flip(factual, semantic, noise, direction, step_sizes,
+                                                        candidates, logits, distances)
         flipped = (logits < 0).nonzero().flatten()  # the classifier's threshold is at logit 0
-        return candidates[best], {
-            "step_size": step_sizes[best].item(), "logit": logits[best].item(), "lpips": distances[best].item(),
+        return cf, {
+            "step_size": step, "logit": logit.item(), "lpips": distance.item(),
             # step 0 is the plain reconstruction: its logit shows what the autoencoder alone changes
             "logit_reconstruction": logits[0].item(), "lpips_reconstruction": distances[0].item(),
             "smallest_flip_step": step_sizes[flipped[0]].item() if len(flipped) else None}
+
+    def first_flip(self, factual, semantic, noise, direction, step_sizes, candidates, logits, distances):
+        """(step, CF, logit, LPIPS) at the smallest step with logit <= -margin: the first grid step
+        that gets there, then bisection between it and the step before."""
+        reached = (logits <= -self.margin).nonzero().flatten()
+        if not len(reached):  # no flip: the image closest to one
+            best = logits.argmin().item()
+            return step_sizes[best].item(), candidates[best], logits[best], distances[best]
+        j = reached[0].item()
+        best = (step_sizes[j].item(), candidates[j], logits[j], distances[j])
+        if j == 0:
+            return best
+        low, high = step_sizes[j - 1].item(), step_sizes[j].item()
+        for _ in range(self.n_refine):
+            middle = (low + high) / 2
+            image = self.render(noise, (semantic + middle * direction)[None])
+            logit, distance = self.score(image, factual)
+            if logit[0] <= -self.margin:
+                high, best = middle, (middle, image[0], logit[0], distance[0])
+            else:
+                low = middle
+        return best
 
     @torch.no_grad()
     def render(self, noise, semantics):

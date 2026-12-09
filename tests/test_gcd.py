@@ -100,21 +100,39 @@ def fake_gcd(image_size=8, **settings):
     return method
 
 
-def test_wrapper_line_search():
+def test_wrapper_line_search_by_loss():
     x = torch.full((2, 3, 8, 8), 0.45)
-    cfs, extras = fake_gcd().generate_batch(x)
+    cfs, extras = fake_gcd(selection="loss").generate_batch(x)
     assert cfs.shape == x.shape and len(extras) == 2
     assert extras[0]["smallest_flip_step"] == pytest.approx(0.5)
     assert extras[0]["step_size"] == pytest.approx(1.0)  # the logit dominates: lowest loss at the largest step
     assert extras[0]["logit_reconstruction"] == pytest.approx(4.5) and extras[0]["lpips_reconstruction"] < 1e-6
 
-    _, extras = fake_gcd(lpips_weight=100.0).generate_batch(x)
+    _, extras = fake_gcd(selection="loss", lpips_weight=100.0).generate_batch(x)
     assert extras[0]["step_size"] == 0.0  # distance dominates: stay at the reconstruction
+
+
+def test_first_flip_takes_the_smallest_step_past_the_margin():
+    """Fake logit 10 * (0.45 - step): crosses 0 at step 0.45 and -1 at 0.55; grid spacing 0.1."""
+    x = torch.full((1, 3, 8, 8), 0.45)
+    cfs, extras = fake_gcd().generate_batch(x)
+    assert extras[0]["smallest_flip_step"] == pytest.approx(0.5)  # on the grid
+    assert 0.45 <= extras[0]["step_size"] <= 0.45 + 0.1 / 2 ** 6 + 1e-6  # refined by bisection
+    assert extras[0]["logit"] <= 0 and cfs[0].mean() == pytest.approx(0.45 - extras[0]["step_size"], abs=1e-5)
+
+    _, extras = fake_gcd(margin=1.0).generate_batch(x)
+    assert 0.55 - 1e-6 <= extras[0]["step_size"] <= 0.55 + 0.1 / 2 ** 6 + 1e-6 and extras[0]["logit"] <= -1
+
+    _, extras = fake_gcd(n_refine=0).generate_batch(x)
+    assert extras[0]["step_size"] == pytest.approx(0.5)  # grid only
 
 
 def test_wrapper_without_a_flip():
     _, extras = fake_gcd().generate_batch(torch.full((1, 3, 8, 8), 1.5))
     assert extras[0]["smallest_flip_step"] is None
+    assert extras[0]["step_size"] == pytest.approx(1.0)  # first_flip falls back to the lowest logit
+    with pytest.raises(ValueError):
+        GCD(selection="smallest")
 
 
 def test_gcd_is_found_by_name():
