@@ -80,7 +80,9 @@ def main():
         evalset = load_evalset(ctx)
         position_of = {eval_id: i for i, eval_id in enumerate(evalset.eval_ids)}
         positions = [position_of[eval_id] for eval_id in copies[0].eval_ids]
-        title = (f"{task}: {len(copies[0])} of {len(evalset)} images pass every level; p = M0's centered "
+        spec = copies[0].spec
+        title = (f"{task}: {spec.n_kept} images, drawn from the {spec.n_pass_all} of {len(evalset)} passing every "
+                 f"level\np = M0's centered "
                  f"probability (positive if ≥ 0.5; raw threshold {ctx.threshold:.3f})")
         fig = plot_perturbations(evalset.tensor(positions).numpy(), copies, args.n_show, title)
         out = evalset_dir(ctx.outputs_root, ctx.dataset, ctx.name) / "perturbations.png"

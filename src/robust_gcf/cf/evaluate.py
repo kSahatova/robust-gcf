@@ -27,7 +27,11 @@ def evaluate_cfs(out_dir: Path, ctx: TaskContext, device=None) -> Tuple[pd.DataF
     """
     cfs, meta, config = load_cfs(out_dir)
     evalset = load_inputs(ctx, config["inputs"])
-    factuals = evalset.tensor(np.arange(len(cfs))).numpy()
+    position_of = {eval_id: i for i, eval_id in enumerate(evalset.eval_ids)}
+    missing = [i for i in meta["eval_id"] if i not in position_of]
+    if missing:
+        return pd.DataFrame(), [f"eval_ids {missing[:5]} are not in the input set {config['inputs']!r}"]
+    factuals = evalset.tensor([position_of[i] for i in meta["eval_id"]]).numpy()
 
     problems = []
     if cfs.shape != factuals.shape:
@@ -36,8 +40,6 @@ def evaluate_cfs(out_dir: Path, ctx: TaskContext, device=None) -> Tuple[pd.DataF
         return pd.DataFrame(), ["CFs contain NaN or infinite values"]
     if cfs.min() < 0 or cfs.max() > 1:
         problems.append(f"CF values outside [0, 1]: {cfs.min():.3f} to {cfs.max():.3f}")
-    if meta["eval_id"].tolist() != evalset.eval_ids[:len(cfs)].tolist():
-        problems.append("eval_id order differs from the evaluation set")
     if config["threshold"] != ctx.threshold:
         problems.append(f"CFs were made with threshold {config['threshold']}, M0 has {ctx.threshold}")
 

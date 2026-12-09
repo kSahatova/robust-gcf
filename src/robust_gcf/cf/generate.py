@@ -32,9 +32,12 @@ log = logging.getLogger(__name__)
 
 def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed: int = 0,
                  batch_size: int = 8, device=None, overwrite: bool = False,
-                 max_images: Optional[int] = None) -> Path:
+                 max_images: Optional[int] = None, same_images_as: Optional[str] = None) -> Path:
     """Explain the images of `inputs` (the first `max_images`; default all) with `method`.
     Returns the output folder.
+
+    same_images_as: name of another input set (e.g. "gaussian_0.01"); only the images with its
+    eval_ids are explained, e.g. clean CFs for E1 on the images of the perturbed copies.
 
     Seeding: a stochastic method (`method.stochastic`) is run one image at a time, with torch
     seeded by `image_seed(seed, eval_id)` before each image, so an image's CF does not depend on
@@ -49,9 +52,13 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
 
     device = pick_device(device)
     evalset = load_inputs(ctx, inputs)  # the evaluation set or a perturbed copy of it
-    n_images = len(evalset) if max_images is None else min(max_images, len(evalset))
-    log.info(f"{method.name} on {ctx.name}/{inputs}: {n_images} of {len(evalset)} images, "
-             f"batch size {batch_size}, device {device}")
+    selected = np.arange(len(evalset))
+    if same_images_as is not None:
+        selected = np.flatnonzero(np.isin(evalset.eval_ids, load_inputs(ctx, same_images_as).eval_ids))
+    selected = selected[:max_images]
+    n_images = len(selected)
+    log.info(f"{method.name} on {ctx.name}/{inputs}: {n_images} of {len(evalset)} images"
+             f"{f' (those of {same_images_as})' if same_images_as else ''}, batch size {batch_size}, device {device}")
     log.info(f"settings: {method.config()}")
 
     started_setup = time.perf_counter()
@@ -64,7 +71,7 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     # the bar shows on a terminal only; log messages are printed above it while it runs
     with logging_redirect_tqdm(), tqdm(total=n_images, desc=method.name, unit="image", disable=None) as progress:
         for start in range(0, n_images, batch_size):
-            positions = np.arange(start, min(start + batch_size, n_images))
+            positions = selected[start:start + batch_size]
             factuals = evalset.tensor(positions).to(device)
             method_input = _method_input(method, ctx, evalset, positions).to(device)
 
@@ -92,7 +99,8 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
 
     save_cfs(out_dir, np.concatenate(cf_batches), records, config={
         "method": method.name, "method_config": method.config(), "dataset": ctx.dataset,
-        "target": ctx.name, "inputs": inputs, "threshold": ctx.threshold, "seed": seed,
+        "target": ctx.name, "inputs": inputs, "same_images_as": same_images_as,
+        "threshold": ctx.threshold, "seed": seed,
         "seeding": "per image (seed * 1000003 + eval_id)" if method.stochastic else "none (deterministic)",
         "batch_size": batch_size})
     log.info(f"done in {_duration(time.perf_counter() - started_run)}: validity {n_flipped / n_images:.3f}, "

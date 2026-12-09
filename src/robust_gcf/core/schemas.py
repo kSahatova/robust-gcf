@@ -217,7 +217,8 @@ class PerturbationSpec(Schema):
     default_rng([seed, eval_id, draw]): the same z for every sigma (only the size changes).
     An image is kept only if M0 still predicts positive and |p' - p| < max_prob_change, with p
     the centered probability sigmoid(z - log(t / (1 - t))) (threshold 0.5), in fp32, at every
-    one of `levels` (built together, so all copies of a task hold the same images).
+    one of `levels`; then `n_kept` of those drawn with `seed` (built together, so all copies of
+    a task hold the same images).
     """
 
     dataset: DatasetName
@@ -233,7 +234,8 @@ class PerturbationSpec(Schema):
     levels: List[float]  # sigmas built together with this one (this sigma included)
     n_evalset: int  # images in the evaluation set
     n_pass_level: int  # of those, passing the filter at this sigma
-    n_kept: int  # of those, passing at every level: the images stored
+    n_pass_all: int  # of those, passing at every level
+    n_kept: int  # of those, drawn at random with `seed` (or all): the images stored
     format_version: int = 1
 
 

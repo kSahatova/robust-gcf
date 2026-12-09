@@ -14,8 +14,10 @@ Choosing the levels (decision log 2026-12-09): `sweep_sigma` records, per sigma,
 from the smallest, at which at least 90% pass. E1 runs at sigma_max / 2 and sigma_max (decision log
 2026-12-09: for CelebA sigma_max is 0.01 itself, for ChestMNIST 0.01 fails).
 
-The levels of a task are built together and keep the same images: those passing the filter at
-every level (decision log 2026-12-09), so comparisons across levels use one image set.
+The levels of a task are built together and keep the same images: `n_images` (30) drawn at
+random from those passing the filter at every level (decision log 2026-12-09), so comparisons
+across levels use one image set. Clean CFs for E1 are made on the same images
+(`generate_cfs(..., same_images_as="gaussian_...")`).
 
 Layout: outputs/evalsets/{dataset}/{target}/
     sigma_sweep.csv                 one row per sigma (pass rate, |dp| statistics)
@@ -44,6 +46,7 @@ from robust_gcf.data.evalset import EvalSet, load_evalset
 SIGMAS = (0.005, 0.01, 0.02, 0.03, 0.05)
 MAX_PROB_CHANGE = 0.05
 MIN_PASS_RATE = 0.9
+N_IMAGES = 30  # images per perturbed copy: E1's budget for DiME and GCD
 SWEEP_FILE = "sigma_sweep.csv"
 MANIFEST, IMAGES, SPEC = "manifest.parquet", "images.npy", "perturbation.json"
 
@@ -129,10 +132,11 @@ def choose_sigma_max(sweep: pd.DataFrame, min_pass_rate: float = MIN_PASS_RATE) 
     return sigma_max
 
 
-def build_perturbed_sets(ctx, sigmas: Sequence[float], seed: int = 0, device=None,
-                         overwrite: bool = False) -> List[Path]:
+def build_perturbed_sets(ctx, sigmas: Sequence[float], seed: int = 0, n_images: Optional[int] = N_IMAGES,
+                         device=None, overwrite: bool = False) -> List[Path]:
     """Store the Gaussian copies of the evaluation set at `sigmas` (draw 0). Every copy holds
-    the same images: those passing the filter at *every* level, so levels compare like for like."""
+    the same images: `n_images` drawn with `seed` from those passing the filter at *every* level
+    (None: all of them), so levels compare like for like."""
     outs = [perturbed_dir(ctx, perturbed_name(sigma)) for sigma in sigmas]
     for out in outs:
         if (out / SPEC).exists() and not overwrite:
@@ -144,7 +148,13 @@ def build_perturbed_sets(ctx, sigmas: Sequence[float], seed: int = 0, device=Non
     x_perturbed = [add_gaussian_noise(x, evalset.eval_ids, sigma, seed) for sigma in sigmas]
     p_perturbed = [predict_proba(classifier, xp) for xp in x_perturbed]
     passed = [passes_filter(p_clean, p) for p in p_perturbed]
-    keep = np.logical_and.reduce(passed)
+    pass_all = np.flatnonzero(np.logical_and.reduce(passed))
+    if n_images is not None and len(pass_all) < n_images:
+        raise ValueError(f"only {len(pass_all)} images pass every level, {n_images} requested")
+    if n_images is not None:
+        pass_all = np.sort(np.random.default_rng(seed).choice(pass_all, size=n_images, replace=False))
+    keep = np.zeros(len(evalset), dtype=bool)
+    keep[pass_all] = True
 
     for out, sigma, xp, p, passed_here in zip(outs, sigmas, x_perturbed, p_perturbed, passed):
         manifest = evalset.items.loc[keep].reset_index(drop=True)
@@ -158,6 +168,7 @@ def build_perturbed_sets(ctx, sigmas: Sequence[float], seed: int = 0, device=Non
         PerturbationSpec(dataset=ctx.dataset, target=ctx.name, name=perturbed_name(sigma), sigma=sigma,
                          seed=seed, max_prob_change=MAX_PROB_CHANGE, classifier_threshold=ctx.threshold,
                          levels=list(sigmas), n_evalset=len(evalset), n_pass_level=int(passed_here.sum()),
+                         n_pass_all=int(np.logical_and.reduce(passed).sum()),
                          n_kept=int(keep.sum())).save(out / SPEC)
     return outs
 

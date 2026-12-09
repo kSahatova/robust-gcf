@@ -2,6 +2,8 @@
 
 Examples (from the repository root):
     python scripts/generate_cfs.py --method gcd --task celeba_smiling --max-images 8   # trial run
+    python scripts/generate_cfs.py --method hvae --task celeba_smiling --same-images-as gaussian_0.01  # E1 clean
+    python scripts/generate_cfs.py --method hvae --task celeba_smiling --inputs gaussian_0.01          # E1 perturbed
     python scripts/generate_cfs.py --method gcd --task celeba_smiling --max-images 8 \
         --method-config render_steps=20 n_step_sizes=32 --overwrite                 # cheaper settings
 
@@ -43,6 +45,8 @@ def main():
     ap.add_argument("--task", default="celeba_smiling")
     ap.add_argument("--inputs", default="clean", help="input set: the evaluation set or a perturbed copy")
     ap.add_argument("--max-images", type=int, default=None, help="trial run on the first n images")
+    ap.add_argument("--same-images-as", default=None, metavar="INPUTS",
+                    help="explain only the images of another input set, e.g. clean CFs for E1 on gaussian_0.01")
     ap.add_argument("--method-config", nargs="+", type=setting, default=[], metavar="KEY=VALUE",
                     help="settings that replace the method's defaults, e.g. render_steps=20")
     ap.add_argument("--seed", type=int, default=0, help="for stochastic methods")
@@ -57,7 +61,7 @@ def main():
     method = load_method(args.method, **dict(args.method_config))
     setup_logging(cf_dir(ctx, method.name, args.inputs) / "generate.log")
     generate_cfs(method, ctx, args.inputs, args.seed, args.batch_size, args.device, args.overwrite,
-                 args.max_images)
+                 args.max_images, args.same_images_as)
     logging.getLogger("generate_cfs").info(
         f"next: python scripts/evaluate_cfs.py --task {args.task} --methods {method.name} --inputs {args.inputs}")
 

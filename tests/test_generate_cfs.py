@@ -110,7 +110,7 @@ def test_stochastic_methods_are_seeded_per_image(ctx):
     assert draws(seed=0, batch_size=1)[1] == reference  # batch size does not matter
     assert draws(seed=1, batch_size=3)[1] != reference  # the run seed does
 
-    out = build_perturbed_sets(ctx, [0.01], device="cpu")[0]
+    out = build_perturbed_sets(ctx, [0.01], n_images=None, device="cpu")[0]
     perturbed = draws(seed=0, inputs="gaussian_0.01")[1]  # same draws as the clean run
     assert perturbed == {i: reference[i] for i in PerturbedSet(out).eval_ids}
 
@@ -172,7 +172,7 @@ def test_cfs_from_a_perturbed_copy(ctx):
     sweep = sweep_sigma(ctx, sigmas=[0.01, 0.5], n_draws=2, device="cpu")
     assert sweep["n_pass"].tolist()[0] == 2 * N_IMAGES  # untrained M0: rejection is tested in test_filter...
     assert (sweep["max_abs_dp"].diff().dropna() > 0).all()  # larger sigma, larger change
-    out, out_large = build_perturbed_sets(ctx, [0.01, 0.5], device="cpu")
+    out, out_large = build_perturbed_sets(ctx, [0.01, 0.5], n_images=None, device="cpu")
     copy, copy_large = PerturbedSet(out), PerturbedSet(out_large)
     assert np.array_equal(copy.eval_ids, copy_large.eval_ids)  # same images at every level
     assert copy.spec.n_kept <= min(copy.spec.n_pass_level, copy_large.spec.n_pass_level)
@@ -245,3 +245,18 @@ def test_color_formatter_colors_level_and_name():
     line = ColorFormatter("%(message)s").format(record)
     assert "\033[33mWARNING\033[0m" in line and "\033[36mrobust_gcf.test\033[0m" in line
     assert line.endswith(": careful")
+
+
+def test_e1_subset_and_clean_cfs_on_the_same_images(ctx):
+    with pytest.raises(ValueError):
+        build_perturbed_sets(ctx, [0.01], n_images=N_IMAGES + 1, device="cpu")
+    small, large = (PerturbedSet(out) for out in build_perturbed_sets(ctx, [0.01, 0.02], n_images=2, device="cpu"))
+    assert len(small) == small.spec.n_kept == 2 and small.spec.n_pass_all == N_IMAGES
+    assert np.array_equal(small.eval_ids, large.eval_ids)
+
+    out = generate_cfs(Identity(), ctx, device="cpu", same_images_as="gaussian_0.01")
+    meta = pd.read_parquet(out / "meta.parquet")
+    assert meta["eval_id"].tolist() == small.eval_ids.tolist()
+    assert json.loads((out / "config.json").read_text())["same_images_as"] == "gaussian_0.01"
+    per_image, problems = evaluate_cfs(out, ctx, device="cpu")
+    assert not problems and (per_image["l1"] == 0).all()  # factuals matched by eval_id

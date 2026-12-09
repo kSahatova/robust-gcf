@@ -3,7 +3,7 @@
 Per task: sweep sigma over --sigmas, record the share of images passing the filter (M0's
 prediction unchanged and |dp| < 0.05, centered probability), take sigma_max = the largest sigma
 at which at least --min-pass-rate pass, then store the copies at --levels (default: sigma_max / 2
-and sigma_max). The copies keep only the images passing the filter at every stored level.
+and sigma_max). The copies hold --n-images (30) drawn from the images passing every level.
 
 Examples (from the repository root):
     python scripts/build_perturbations.py                          # all three tasks
@@ -19,7 +19,7 @@ import argparse
 
 from robust_gcf.core.paths import evalset_dir
 from robust_gcf.core.task import load_task
-from robust_gcf.data.perturbations import (MIN_PASS_RATE, SIGMAS, SWEEP_FILE, PerturbedSet,
+from robust_gcf.data.perturbations import (MIN_PASS_RATE, N_IMAGES, SIGMAS, SWEEP_FILE, PerturbedSet,
                                            build_perturbed_sets, choose_sigma_max, sweep_sigma)
 
 TASKS = ["celeba_smiling", "celeba_young", "chestmnist_effusion"]
@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--min-pass-rate", type=float, default=MIN_PASS_RATE)
     ap.add_argument("--levels", nargs="+", type=float, default=None,
                     help="levels to store; default: sigma_max / 2 and sigma_max from the sweep")
+    ap.add_argument("--n-images", type=int, default=N_IMAGES,
+                    help="images per copy, drawn from those passing every level (0: all of them)")
     ap.add_argument("--sweep-only", action="store_true", help="write sigma_sweep.csv, store no copies")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--outputs-root", default="outputs")
@@ -57,10 +59,10 @@ def main():
             levels = [round(sigma_max / 2, 6), sigma_max]
         if args.sweep_only:
             continue
-        for out in build_perturbed_sets(ctx, levels, args.seed, args.device, args.overwrite):
+        for out in build_perturbed_sets(ctx, levels, args.seed, args.n_images or None, args.device, args.overwrite):
             spec = PerturbedSet(out).spec
             print(f"[perturb] {task}: sigma {spec.sigma:g}: {spec.n_pass_level} of {spec.n_evalset} pass, "
-                  f"{spec.n_kept} pass every level and are stored -> {out}")
+                  f"{spec.n_pass_all} pass every level, {spec.n_kept} stored -> {out}")
 
 
 if __name__ == "__main__":
