@@ -1,6 +1,8 @@
-"""The diffusion autoencoder (DiffAE) used by GCD. Images are in [-1, 1], NCHW.
+"""The diffusion autoencoder (DiffAE) used by GCD. Images are in [-1, 1], NCHW, at the network's
+own resolution (`autoencoder.image_size`: 128 for CelebA, 224 for CheXpert).
 
-    autoencoder = load_autoencoder("data/pretrained/gcd/celeba128_autoenc.safetensors", device)
+    weights, config = AUTOENCODERS["celeba"]
+    autoencoder = load_autoencoder("outputs/gcd/" + weights, device, config)
     semantic = autoencoder.encode(x)              # (B, 512): what the image shows
     noise = autoencoder.invert(x, semantic)       # (B, C, R, R): the remaining detail (DDIM inversion)
     x_rec = autoencoder.render(noise, semantic)   # decode; GCD edits `semantic` before this call
@@ -26,17 +28,34 @@ def celeba128_config() -> BeatGANsAutoencConfig:
         enc_channel_mult=(1, 1, 2, 3, 4, 4), enc_pool="adaptivenonzero", resnet_two_cond=True)
 
 
-def load_autoencoder(weights_path, device="cpu") -> "DiffusionAutoencoder":
-    """`weights_path`: safetensors file written by convert_checkpoint.py."""
-    network = celeba128_config().make_model()
+def chexpert224_config() -> BeatGANsAutoencConfig:
+    """The authors' CheXpert DiffAE: grayscale, 224 px, DiffAE's FFHQ-256 layout. Read off the
+    checkpoint's tensor shapes (it loads strictly); attention only in the middle blocks."""
+    return BeatGANsAutoencConfig(
+        image_size=224, in_channels=1, out_channels=1, model_channels=128, channel_mult=(1, 1, 2, 2, 4, 4),
+        enc_channel_mult=(1, 1, 2, 2, 4, 4, 4), enc_pool="adaptivenonzero", resnet_two_cond=True)
+
+
+# dataset -> (weights file in outputs/gcd/, network config)
+AUTOENCODERS = {
+    "celeba": ("celeba128_autoenc.safetensors", celeba128_config),
+    "chestmnist": ("chexpert224_autoenc.safetensors", chexpert224_config),
+}
+
+
+def load_autoencoder(weights_path, device="cpu", config=celeba128_config) -> "DiffusionAutoencoder":
+    """`weights_path`: safetensors file written by convert_checkpoint.py; `config` builds its network."""
+    config = config()
+    network = config.make_model()
     network.load_state_dict(load_file(str(weights_path)))
-    return DiffusionAutoencoder(network).to(device)
+    return DiffusionAutoencoder(network, config.image_size).to(device)
 
 
 class DiffusionAutoencoder(nn.Module):
-    def __init__(self, network: nn.Module):
+    def __init__(self, network: nn.Module, image_size: int):
         super().__init__()
         self.network = network.eval().requires_grad_(False)
+        self.image_size = image_size  # images given to encode/invert must have this size
         betas = torch.linspace(1e-4, 0.02, DIFFUSION_STEPS, dtype=torch.float64)
         self.register_buffer("alphas_cumprod", torch.cumprod(1 - betas, dim=0), persistent=False)
 

@@ -30,7 +30,7 @@ class PerfectNetwork(nn.Module):
 
 def test_ddim_recovers_the_image():
     x0 = torch.rand(2, 3, 8, 8) * 1.6 - 0.8
-    autoencoder = DiffusionAutoencoder(PerfectNetwork(x0))
+    autoencoder = DiffusionAutoencoder(PerfectNetwork(x0), image_size=8)
     assert torch.allclose(autoencoder.render(torch.randn(2, 3, 8, 8), None, steps=50), x0, atol=1e-4)
     noise = autoencoder.invert(x0, None, steps=50)
     assert torch.allclose(autoencoder.render(noise, None, steps=50), x0, atol=1e-4)
@@ -42,7 +42,7 @@ def test_network_shapes_and_determinism():
     config = BeatGANsAutoencConfig(image_size=32, model_channels=32, channel_mult=(1, 2),
                                    enc_channel_mult=(1, 2, 2), enc_pool="adaptivenonzero",
                                    resnet_two_cond=True, num_res_blocks=1, enc_num_res_block=1)
-    autoencoder = DiffusionAutoencoder(config.make_model())
+    autoencoder = DiffusionAutoencoder(config.make_model(), config.image_size)
     x = torch.rand(2, 3, 32, 32) * 2 - 1
     semantic = autoencoder.encode(x)
     noise = autoencoder.invert(x, semantic, steps=10)
@@ -72,19 +72,25 @@ def test_proxy_learns_and_its_gradient_gives_the_direction():
 class FakeAutoencoder:
     """Renders a constant image whose value is the first semantic entry."""
 
+    def __init__(self, image_size=8):
+        self.image_size = image_size
+        self.seen_sizes = []
+
     def encode(self, x):
         return torch.cat([x.mean((1, 2, 3))[:, None], torch.zeros(len(x), 3)], dim=1)
 
     def invert(self, x, semantic, steps):
+        self.seen_sizes.append(x.shape[-1])
         return torch.zeros_like(x)
 
     def render(self, noise, semantic, steps):
         return semantic[:, 0].view(-1, 1, 1, 1).expand_as(noise).clamp(-1, 1)
 
 
-def fake_gcd(**settings):
+def fake_gcd(image_size=8, **settings):
     method = GCD(n_step_sizes=11, max_step_size=1.0, render_batch_size=4, **settings)
-    method._autoencoder = FakeAutoencoder()
+    method.resolution = 8
+    method._autoencoder = FakeAutoencoder(image_size)
     method.direction = torch.tensor([-1.0, 0.0, 0.0, 0.0])
     method.classifier = lambda x: 10 * x.mean((1, 2, 3))  # positive above 0
     method._lpips = lambda a, b: (a - b).abs().mean((1, 2, 3), keepdim=True)
@@ -146,3 +152,12 @@ def test_check_direction_reports_flips():
     assert summary["mean_smallest_flip_step"] == pytest.approx(0.5)
     summary, _ = check_direction(method, -known, images)
     assert summary["flip_rate"] == 0.0 and summary["mean_smallest_flip_step"] is None
+
+
+def test_wrapper_resizes_to_the_autoencoder_and_back():
+    """CheXpert's DiffAE runs at 224 px while the method works at 128: here 16 and 8."""
+    method = fake_gcd(image_size=16)
+    x = torch.full((2, 1, 8, 8), 0.45)
+    cfs, extras = method.generate_batch(x)
+    assert method._autoencoder.seen_sizes == [16] and cfs.shape == x.shape
+    assert extras[0]["smallest_flip_step"] == pytest.approx(0.5)

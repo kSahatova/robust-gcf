@@ -1,6 +1,7 @@
 # GCD (Global Counterfactual Directions, Sobieski & Biecek, ECCV 2024)
 
-CelebA only for now.
+CelebA, and ChestMNIST through the authors' CheXpert DiffAE (224 px, grayscale; images are
+resized from 128 to 224 px for the DiffAE and back).
 
 | File | Origin |
 |---|---|
@@ -16,10 +17,16 @@ CelebA only for now.
 `celeba128_autoenc.ckpt` from the authors' [Drive folder](https://drive.google.com/drive/folders/1-HraJKbEI8wNIKWh5YS3RzVyAYmP9-Yd) (`weights/dae/celeba/`). Converting and loading need `safetensors` (`pip install -e ".[ae]"`). From the repository root:
 
 ```
-mkdir -p data/pretrained/gcd
-curl -L -o data/pretrained/gcd/celeba128_autoenc.ckpt "https://drive.usercontent.google.com/download?id=1U_oXNMe0Cju-uBWgI4caGYeAMjHJQZxr&export=download&confirm=t"
-python cf_methods/gcd/convert_checkpoint.py data/pretrained/gcd/celeba128_autoenc.ckpt
+mkdir -p outputs/gcd
+curl -L -o outputs/gcd/celeba128_autoenc.ckpt "https://drive.usercontent.google.com/download?id=1U_oXNMe0Cju-uBWgI4caGYeAMjHJQZxr&export=download&confirm=t"
+python cf_methods/gcd/convert_checkpoint.py outputs/gcd/celeba128_autoenc.ckpt
 ```
+
+For ChestMNIST, convert the authors' CheXpert DiffAE the same way
+(`python cf_methods/gcd/convert_checkpoint.py outputs/gcd/chexpert224_autoenc.ckpt`). It is grayscale and
+224 px; its network config (`chexpert224_config` in `autoencoder.py`) was read off the checkpoint's
+tensor shapes and loads strictly. The wrapper resizes the 128 px factuals to 224 px for the DiffAE
+and its renders back to 128 px, so M0, LPIPS and the stored CFs stay at 128 px.
 
 ## Use
 

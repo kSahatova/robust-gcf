@@ -1,10 +1,13 @@
 """GCD as a `CFMethod`: move each image's semantic latent along one fixed, global direction.
 
 Per image: encode, render the image at a grid of step sizes along the direction, return the one
-with the lowest counterfactual loss (paper, Eq. 5 and Algorithm 3). CelebA only for now.
+with the lowest counterfactual loss (paper, Eq. 5 and Algorithm 3).
+
+Resolution: factuals, CFs, the classifier and LPIPS are at 128 px. The DiffAE runs at its own
+resolution (CelebA 128, CheXpert 224): `encode` resizes up to it, `render` resizes back.
 
 Needs two files:
-    {data_root}/pretrained/gcd/celeba128_autoenc.safetensors   see README.md
+    {outputs_root}/gcd/{weights}.safetensors                    see `weights_path` and README.md
     {outputs_root}/gcd/{target}/{variant}/direction.pt         see `direction_path`
 """
 from __future__ import annotations
@@ -15,16 +18,28 @@ import lpips
 import torch
 import torch.nn.functional as F
 
-from cf_methods.gcd.autoencoder import ENCODE_STEPS, RENDER_STEPS, load_autoencoder
+from cf_methods.gcd.autoencoder import AUTOENCODERS, ENCODE_STEPS, RENDER_STEPS, load_autoencoder
 from cf_methods.gcd.losses import counterfactual_loss
 from robust_gcf.cf.base import CFMethod
 from robust_gcf.core.task import TaskContext
 
-WEIGHTS = Path("pretrained") / "gcd" / "celeba128_autoenc.safetensors"
-
-
 def build_method(**settings) -> "GCD":
     return GCD(**settings)
+
+
+def weights_path(ctx: TaskContext) -> Path:
+    """The DiffAE weights, converted by convert_checkpoint.py; shared by all targets of the dataset."""
+    if ctx.dataset not in AUTOENCODERS:
+        raise NotImplementedError(f"GCD has no diffusion autoencoder for {ctx.dataset}")
+    return ctx.outputs_root / "gcd" / AUTOENCODERS[ctx.dataset][0]
+
+
+def resize(x: torch.Tensor, size: int) -> torch.Tensor:
+    """[-1, 1] images to `size` px (bicubic; antialiased when shrinking)."""
+    if x.shape[-1] == size:
+        return x
+    shrink = size < x.shape[-1]
+    return F.interpolate(x, size=(size, size), mode="bicubic", align_corners=False, antialias=shrink).clamp(-1, 1)
 
 
 def direction_path(ctx: TaskContext) -> Path:
@@ -53,9 +68,10 @@ class GCD(CFMethod):
     def load_models(self, ctx, classifier, device) -> None:
         """Everything except the direction (find_direction.py starts from here)."""
         super().setup(ctx, classifier, device)
-        if ctx.dataset != "celeba":
-            raise NotImplementedError(f"GCD has no diffusion autoencoder for {ctx.dataset}")
-        self._autoencoder = load_autoencoder(ctx.data_root / WEIGHTS, device)
+        weights = weights_path(ctx)
+        if not weights.exists():
+            raise FileNotFoundError(f"{weights} does not exist; download and convert the DiffAE checkpoint (cf_methods/gcd/README.md)")
+        self._autoencoder = load_autoencoder(weights, device, AUTOENCODERS[ctx.dataset][1])
         self._lpips = lpips.LPIPS(net="vgg", verbose=False).to(device).eval()
 
     def generate_batch(self, x):
@@ -64,7 +80,8 @@ class GCD(CFMethod):
 
     @torch.no_grad()
     def encode(self, x):
-        """(semantic latents, noise) of a batch of images."""
+        """(semantic latents, noise) of a batch of images; the noise is at the DiffAE's resolution."""
+        x = resize(x, self._autoencoder.image_size)
         semantic = self._autoencoder.encode(x)
         return semantic, self._autoencoder.invert(x, semantic, self.encode_steps)
 
@@ -84,9 +101,10 @@ class GCD(CFMethod):
 
     @torch.no_grad()
     def render(self, noise, semantics):
-        """One image per semantic latent, all from the same noise."""
+        """One image per semantic latent, all from the same noise, at the method's resolution."""
         return torch.cat([
-            self._autoencoder.render(noise.expand(len(chunk), *noise.shape), chunk, self.render_steps)
+            resize(self._autoencoder.render(noise.expand(len(chunk), *noise.shape), chunk, self.render_steps),
+                   self.resolution)
             for chunk in semantics.split(self.render_batch_size)])
 
     @torch.no_grad()
