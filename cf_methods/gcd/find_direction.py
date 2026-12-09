@@ -26,6 +26,7 @@ saved files. With an existing direction.pt, --overwrite only redoes the choice f
 files; to start from scratch, delete the folder.
 
 Output: outputs/gcd/{target}/{variant}/
+    find_direction.log    the stages of every run (appended), with timings and flip rates
     direction.pt          (512,) unit vector; stepping along +direction lowers the logit
     direction.json        settings, images, flip rates of every candidate, source sensitivity,
                           held-out check
@@ -37,6 +38,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import time
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
@@ -47,11 +50,15 @@ from tqdm import tqdm
 from cf_methods.gcd.losses import counterfactual_loss
 from cf_methods.gcd.proxy import ProxyMLP, train_proxy
 from cf_methods.gcd.wrapper import GCD, direction_path
+from robust_gcf.core.logs import setup_logging
 from robust_gcf.core.task import load_task, pick_device
 from robust_gcf.data.evalset import score_positives, select_evalset
 from robust_gcf.data.preprocessing import to_float_chw, to_minus_one_one
 
 MIN_CONFIDENCE = 0.7  # as for the evaluation set
+DUPLICATE_COSINE = 0.95  # an h-direction this close to its source's g-direction adds nothing new
+
+log = logging.getLogger(__name__)
 
 
 def main():
@@ -61,23 +68,40 @@ def main():
     if out.exists() and not args.overwrite:
         raise FileExistsError(f"{out} exists; pass --overwrite to redo the choice from the saved files")
     folder = out.parent
+    setup_logging(folder / "find_direction.log")
+    started = time.perf_counter()
     device = pick_device(args.device)
+    log.info(f"{ctx.name}/{ctx.variant} on {device}: {args.n_sources} sources, {args.n_selection} selection and "
+             f"{args.n_heldout} held-out images, {args.n_iterations} x {args.n_samples} samples per source, "
+             f"{args.render_steps} render steps; output {folder}")
+    log.info(f"settings: {vars(args)}")
     method = GCD(encode_steps=args.encode_steps, render_steps=args.render_steps,
                  render_batch_size=args.render_batch_size)
     method.load_models(ctx, ctx.method_classifier(method.value_range, method.two_class, device), device)
+    log.info(f"DiffAE ({method._autoencoder.image_size} px), M0 and LPIPS loaded in {minutes(started)}")
 
     sources, selection, heldout = split_images(
         draw_validation_indices(ctx, args.n_sources + args.n_selection + args.n_heldout, args.seed, device),
         args.n_sources, args.n_selection, args.seed)
+    log.info(f"validation images drawn by the evaluation-set rule; sources (cache index): {sources}")
 
     # 2. one search per source; candidates: its g-direction, then its h-directions
     directions, names, eigenvalues, successive_cosines = [], [], [], []
     for k, index in enumerate(sources):
-        print(f"[gcd] source {k + 1} of {len(sources)} (cache index {index})")
+        log.info(f"source {k + 1} of {len(sources)} (cache index {index}): search")
+        source_started = time.perf_counter()
         found, proxy = search_directions(
             method, load_images(ctx, [index], device), args.n_iterations, args.n_samples, args.radius,
             save_to=folder / "sources" / f"source{k}.pt", source_cache_index=index, seed=source_seed(args.seed, k))
         h, values = h_directions(proxy, found.shape[1], args.n_h, args.flip_steps[-1])
+        cosines_with_g = h @ found[-1]
+        log.info(f"source {k + 1} done in {minutes(source_started)}: h eigenvalues "
+                 f"{[round(float(v), 4) for v in values]}, cosine with the g-direction "
+                 f"{[round(float(c), 3) for c in cosines_with_g]}")
+        for j, cosine in enumerate(cosines_with_g):
+            if abs(cosine) > DUPLICATE_COSINE:
+                log.warning(f"s{k}_h{j + 1} nearly repeats s{k}_g (cosine {float(cosine):.3f}): "
+                            f"it costs selection renders without adding a new direction")
         directions += [found[-1], *h]
         names += [f"s{k}_g"] + [f"s{k}_h{j + 1}" for j in range(len(h))]
         eigenvalues += [None] + [round(float(v), 4) for v in values]
@@ -89,8 +113,10 @@ def main():
     semantic, noise = encode_images(method, ctx, selection + heldout, device, folder / "encodings.pt")
     steps = torch.tensor(args.flip_steps, device=device)
     logits, kept = run_selection(method, directions, is_g, semantic[:len(selection)], noise[:len(selection)],
-                                 steps, args.n_round1, args.n_keep_h, folder / "selection.pt")
+                                 steps, args.n_round1, args.n_keep_h, folder / "selection.pt", names)
     chosen = choose_direction(logits, kept)
+    log.info(f"chosen: {names[chosen]}, flip rate {float(flip_rates(logits)[chosen]):.3f} on {len(selection)} "
+             f"selection images; held-out check on {len(heldout)} images")
 
     # 4. held-out check of the frozen direction
     heldout_logits = torch.stack([
@@ -102,9 +128,18 @@ def main():
     summary = summarize(args, method, sources, selection, heldout, names, eigenvalues, directions, is_g,
                         logits, kept, chosen, heldout_logits, successive_cosines)
     out.with_suffix(".json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"[gcd] chose {names[chosen]}: flip rate {summary['chosen']['flip_rate_selection']:.3f} on "
-          f"{len(selection)} selection images, {summary['heldout']['flip_rate']:.3f} on {len(heldout)} held-out "
-          f"-> {out}")
+    sensitivity = summary["source_sensitivity"]
+    g_cosines = [c for i, row in enumerate(sensitivity["g_cosines"]) for c in row[i + 1:]]
+    log.info(f"source sensitivity: g flip rates {sensitivity['g_flip_rates']}"
+             + (f", cosines between g-directions {min(g_cosines):.3f} to {max(g_cosines):.3f}" if g_cosines else ""))
+    log.info(f"done in {minutes(started)}: {names[chosen]}, flip rate {summary['chosen']['flip_rate_selection']:.3f} "
+             f"(selection), {summary['heldout']['flip_rate']:.3f} (held-out) -> {out}")
+
+
+def minutes(since: float) -> str:
+    """Time since `since` (time.perf_counter), as minutes or hours."""
+    elapsed = (time.perf_counter() - since) / 60
+    return f"{elapsed:.1f} min" if elapsed < 90 else f"{elapsed / 60:.1f} h"
 
 
 # ---------------------------------------------------------------- images
@@ -137,7 +172,10 @@ def encode_images(method: GCD, ctx, cache_indices: List[int], device, save_to: P
     if save_to.exists():
         saved = torch.load(save_to, weights_only=True)
         if saved["cache_indices"] == cache_indices:
+            log.info(f"encodings of {len(cache_indices)} selection and held-out images loaded from {save_to}")
             return saved["semantic"], saved["noise"]
+    log.info(f"encoding {len(cache_indices)} selection and held-out images ({method.encode_steps} steps)")
+    started = time.perf_counter()
     semantic, noise = [], []
     for chunk in tqdm([cache_indices[i:i + method.render_batch_size]
                        for i in range(0, len(cache_indices), method.render_batch_size)], desc="encode", unit="batch"):
@@ -147,6 +185,7 @@ def encode_images(method: GCD, ctx, cache_indices: List[int], device, save_to: P
     semantic, noise = torch.cat(semantic), torch.cat(noise)
     save_to.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"cache_indices": cache_indices, "semantic": semantic, "noise": noise}, save_to)
+    log.info(f"encoded in {minutes(started)}")
     return semantic, noise
 
 
@@ -180,8 +219,10 @@ def search_directions(method: GCD, source: torch.Tensor, n_iterations: int, n_sa
             raise ValueError(f"{save_to} is a search of another source or sample size; delete it to start over")
         shifts, logits, distances = [saved["shifts"]], [saved["logits"]], [saved["lpips"]]
         directions, proxy_state = list(saved["directions"]), saved["proxy"]
+        log.info(f"resumed from {save_to}: {len(directions)} of {n_iterations} iterations already done")
 
     for iteration in range(len(directions), n_iterations):
+        started = time.perf_counter()
         generator = torch.Generator().manual_seed(seed * 1000 + iteration)
         new_shifts = sample_shifts(n_samples, dim, radius, source.device, generator)
         for chunk in tqdm(new_shifts.split(method.render_batch_size), desc=f"iteration {iteration}", unit="batch"):
@@ -196,8 +237,10 @@ def search_directions(method: GCD, source: torch.Tensor, n_iterations: int, n_sa
         proxy = train_proxy(all_shifts, all_logits, all_distances)
         proxy_state = proxy.state_dict()
         directions.append(proxy_direction(proxy, dim, method.lpips_weight))
-        tqdm.write(f"[gcd] iteration {iteration}: {int((all_logits[-n_samples:] < 0).sum())} of {n_samples} "
-                   f"new samples flipped")
+        cosine = f", cosine with the previous direction {float(directions[-1] @ directions[-2]):.3f}" \
+            if len(directions) > 1 else ""
+        log.info(f"iteration {iteration + 1} of {n_iterations}: {int((all_logits[-n_samples:] < 0).sum())} of "
+                 f"{n_samples} new samples flipped{cosine} ({minutes(started)})")
         if save_to is not None:
             save_to.parent.mkdir(parents=True, exist_ok=True)
             torch.save({"shifts": all_shifts.cpu(), "logits": all_logits.cpu(), "lpips": all_distances.cpu(),
@@ -265,18 +308,28 @@ def ranking(logits: torch.Tensor, candidates: Sequence[int]) -> List[int]:
 
 def run_selection(method: GCD, directions: torch.Tensor, is_g: torch.Tensor, semantic: torch.Tensor,
                   noise: torch.Tensor, steps: torch.Tensor, n_round1: int, n_keep_h: int,
-                  save_to: Optional[Path] = None) -> Tuple[torch.Tensor, torch.Tensor]:
+                  save_to: Optional[Path] = None, names: Optional[Sequence[str]] = None
+                  ) -> Tuple[torch.Tensor, torch.Tensor]:
     """(centered logits (image, candidate, step), NaN where not rendered; candidates kept for round 2).
 
     Round 1 renders every candidate on the first `n_round1` images; round 2 renders every
     g-direction and the `n_keep_h` best h-directions of round 1 on the others. Saved after each image.
     """
     n_images = len(semantic)
+    names = list(names) if names is not None else [str(c) for c in range(len(directions))]
     logits = torch.full((n_images, len(directions), len(steps)), float("nan"))
     if save_to is not None and save_to.exists():
         saved = torch.load(save_to, weights_only=True)
         if saved["logits"].shape == logits.shape and torch.allclose(saved["directions"], directions.cpu()):
             logits = saved["logits"]
+            log.info(f"selection resumed from {save_to}: {int((~logits[:, :, 0].isnan()).sum())} "
+                     f"(image, candidate) pairs already rendered")
+
+    def report(round_name, images, candidates):
+        rates = flip_rates(logits[images])
+        ordered = ranking(logits[images], candidates)
+        log.info(f"{round_name}, flip rates on {len(images)} images: "
+                 + ", ".join(f"{names[c]} {float(rates[c]):.3f}" for c in ordered))
 
     def render_missing(images, candidates: torch.Tensor):
         for i in tqdm(images, desc="selection", unit="image"):
@@ -288,11 +341,22 @@ def run_selection(method: GCD, directions: torch.Tensor, is_g: torch.Tensor, sem
             if save_to is not None:
                 torch.save({"logits": logits, "directions": directions.cpu(), "steps": steps.cpu()}, save_to)
 
-    render_missing(range(min(n_round1, n_images)), torch.ones(len(directions), dtype=torch.bool))
+    round1 = range(min(n_round1, n_images))
+    log.info(f"selection round 1: {len(directions)} candidates on {len(round1)} images, "
+             f"{len(directions) * len(round1) * len(steps)} renders")
+    started = time.perf_counter()
+    render_missing(round1, torch.ones(len(directions), dtype=torch.bool))
+    report(f"round 1 done in {minutes(started)}", round1, list(range(len(directions))))
+
     h_candidates = (~is_g).nonzero().flatten().tolist()
     kept = is_g.clone()
     kept[ranking(logits[:n_round1], h_candidates)[:n_keep_h]] = True
-    render_missing(range(n_round1, n_images), kept)
+    round2 = range(n_round1, n_images)
+    log.info(f"selection round 2: kept {[names[c] for c in kept.nonzero().flatten()]} on {len(round2)} more "
+             f"images, {int(kept.sum()) * len(round2) * len(steps)} renders")
+    started = time.perf_counter()
+    render_missing(round2, kept)
+    report(f"round 2 done in {minutes(started)}", range(n_images), kept.nonzero().flatten().tolist())
     return logits, kept
 
 
