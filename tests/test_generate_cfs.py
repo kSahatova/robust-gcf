@@ -134,9 +134,8 @@ def test_load_method(tmp_path, monkeypatch):
         "    return Fake()\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     assert load_method("fake").name == "fake"
-    for missing in ("dime", "no_such_method"):
-        with pytest.raises(FileNotFoundError):
-            load_method(missing)
+    with pytest.raises(FileNotFoundError):
+        load_method("no_such_method")
 
 
 def test_setup_logging_writes_the_log_file(tmp_path):

@@ -1,6 +1,7 @@
 """Extract the EMA weights of a DiffAE Lightning checkpoint into a safetensors file (run once).
 
-    python cf_methods/gcd/convert_checkpoint.py data/pretrained/gcd/celeba128_autoenc.ckpt
+    python cf_methods/gcd/convert_checkpoint.py outputs/gcd/celeba128_autoenc.ckpt
+    python cf_methods/gcd/convert_checkpoint.py outputs/gcd/chexpert224_autoenc.ckpt
 
 Writes the same name with the suffix .safetensors. Only tensors are read (weights_only=True), so
 no code stored in the checkpoint is executed.

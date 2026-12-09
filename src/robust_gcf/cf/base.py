@@ -1,18 +1,20 @@
 """The interface a CF method implements to be run by `cf.generate.generate_cfs`.
 Each method lives in cf_methods/{name}/wrapper.py with `build_method(**settings) -> CFMethod`.
 
-    class DiME(CFMethod):
-        name = "dime"
-        value_range = "-11"          # DiME works on [-1, 1]
-        two_class = True             # its guidance uses softmax over 2 logits
+    class MyMethod(CFMethod):
+        name = "my_method"
+        value_range = "-11"          # works on [-1, 1]
+        two_class = True             # its loss uses softmax over 2 logits
 
         def setup(self, ctx, classifier, device):
             super().setup(ctx, classifier, device)
-            self.diffusion = load_dime_ddpm(...)
+            self.generator = load_generator(...)
 
         def generate_batch(self, x):
-            x_cf = dime_sample(self.diffusion, self.classifier, x, ...)
-            return x_cf, [{"lambda_c": 8}] * len(x)
+            x_cf = my_search(self.generator, self.classifier, x, ...)
+            return x_cf, [{"step_size": 0.5}] * len(x)
+
+(cf_methods/dime/wrapper.py is a full example.)
 
 Contract:
   * `generate_batch` receives factuals in `value_range`, shape (B, C, R, R) with
