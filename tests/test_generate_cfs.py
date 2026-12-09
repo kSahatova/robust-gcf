@@ -14,7 +14,9 @@ from robust_gcf.core.paths import cache_dir, classifier_dir
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.core.task import load_task
 from robust_gcf.data.datasets import build_cache
-from robust_gcf.data.evalset import build_evalset, load_evalset
+from robust_gcf.data.evalset import build_evalset, load_evalset, reduce_evalset
+from robust_gcf.data.perturbations import (PerturbedSet, add_gaussian_noise, build_perturbed_set,
+                                           choose_sigma_max, passes_filter, sweep_sigma)
 from robust_gcf.data.raw import get_reader
 from robust_gcf.models import build_classifier, save_classifier
 
@@ -100,11 +102,63 @@ def test_wrong_output_shape_is_rejected(ctx):
         generate_cfs(Wrong(), ctx, device="cpu")
 
 
-def test_only_m0_and_clean_inputs_are_accepted(ctx):
+def test_only_m0_and_existing_inputs_are_accepted(ctx):
     with pytest.raises(ValueError):
         generate_cfs(Identity(), replace(ctx, variant="m1"), device="cpu")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(FileNotFoundError):
         generate_cfs(Identity(), ctx, inputs="gaussian_0.02", device="cpu")
+
+
+def test_reduce_evalset_keeps_a_subset(ctx):
+    full = load_evalset(ctx)
+    reduce_evalset(ctx, 2)
+    reduced = load_evalset(ctx)
+    assert len(reduced) == 2 and reduced.spec.reduced_from == N_IMAGES
+    assert set(reduced.eval_ids) < set(full.eval_ids)
+    position = list(full.eval_ids).index(reduced.eval_ids[0])
+    assert np.array_equal(reduced.images[0], full.images[position])
+    assert len(load_evalset(outputs_root=reduced.path.parent.parent.parent, dataset="celeba",
+                            target=f"{SMILING.name}/full_n{N_IMAGES}")) == N_IMAGES
+    with pytest.raises(ValueError):
+        reduce_evalset(ctx, 1)  # once only
+
+
+def test_noise_is_seeded_per_image_and_shared_across_sigmas():
+    x = np.full((3, 1, 4, 4), 0.5, dtype=np.float32)
+    small, large = add_gaussian_noise(x, [0, 1, 2], 0.01, seed=0), add_gaussian_noise(x, [0, 1, 2], 0.03, seed=0)
+    assert np.allclose((large - x), 3 * (small - x), atol=1e-6)  # same z, three times the size
+    assert np.array_equal(add_gaussian_noise(x[1:], [1, 2], 0.01, seed=0), small[1:])  # batch-independent
+    assert not np.array_equal(add_gaussian_noise(x, [0, 1, 2], 0.01, seed=1), small)
+    assert add_gaussian_noise(x, [0, 1, 2], 10.0, seed=0).min() == 0.0  # clipped to [0, 1]
+
+
+def test_filter_and_sigma_max():
+    p_clean = np.array([0.9, 0.9, 0.9, 0.52])
+    p_perturbed = np.array([0.88, 0.96, 0.86, 0.48])  # ok, |dp| too large, ok, prediction flipped
+    assert passes_filter(p_clean, p_perturbed, threshold=0.5).tolist() == [True, False, True, False]
+    sweep = pd.DataFrame({"sigma": [0.005, 0.01, 0.02, 0.03], "pass_rate": [1.0, 0.95, 0.85, 0.92]})
+    assert choose_sigma_max(sweep) == 0.01  # stops at the first level below 90%
+    assert choose_sigma_max(sweep.assign(pass_rate=0.5)) is None
+
+
+def test_cfs_from_a_perturbed_copy(ctx):
+    sweep = sweep_sigma(ctx, sigmas=[0.01, 0.5], n_draws=2, device="cpu")
+    assert sweep["n_pass"].tolist()[0] == 2 * N_IMAGES and sweep["pass_rate"].iloc[1] < 1
+    out = build_perturbed_set(ctx, 0.01, device="cpu")
+    copy = PerturbedSet(out)
+    assert out.name == "gaussian_0.01" and len(copy) == copy.spec.n_kept == N_IMAGES
+    clean = load_evalset(ctx).tensor().numpy()
+    assert 0 < np.abs(copy.images - clean).max() and np.abs(copy.images - clean).std() < 0.02
+
+    cfs_folder = generate_cfs(Identity(), ctx, inputs="gaussian_0.01", device="cpu")
+    assert cfs_folder.parent.name == "gaussian_0.01"
+    assert np.array_equal(np.load(cfs_folder / "cfs.npy"), copy.images)
+    per_image, problems = evaluate_cfs(cfs_folder, ctx, device="cpu")
+    assert not problems and (per_image["inputs"] == "gaussian_0.01").all() and (per_image["l1"] == 0).all()
+
+    method = SmallMinusOneOne()  # another resolution: the perturbed image is resized
+    generate_cfs(method, ctx, inputs="gaussian_0.01", device="cpu")
+    assert method._input_shape[-1] == 32
 
 
 def test_evaluate_detects_tampered_cfs(ctx):

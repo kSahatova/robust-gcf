@@ -205,6 +205,31 @@ class EvalSetSpec(Schema):
     n_candidates: int  # of those, passing the prediction + confidence rule
     cache_resolution: int
     crop: str
+    reduced_from: Optional[int] = None  # set by reduce_evalset: `n` drawn with `seed` from this many
+    format_version: int = 1
+
+
+class PerturbationSpec(Schema):
+    """outputs/evalsets/{dataset}/{target}/perturbed/{name}/perturbation.json: one perturbed copy
+    of the evaluation set (E1). Written last; its presence marks a complete copy.
+
+    x' = clip(x + sigma * z, 0, 1), z ~ N(0, 1) per pixel and channel, drawn from
+    default_rng([seed, eval_id, draw]): the same z for every sigma (only the size changes).
+    An image is kept only if M0 still predicts positive (p' >= threshold) and
+    |p' - p| < max_prob_change.
+    """
+
+    dataset: DatasetName
+    target: str
+    name: str  # also the `inputs` name of the CFs made from it, e.g. "gaussian_0.01"
+    kind: Literal["gaussian"] = "gaussian"
+    sigma: float  # noise std, pixel values in [0, 1]
+    seed: int
+    draw: int = 0
+    max_prob_change: float = 0.05
+    classifier_threshold: float
+    n_evalset: int  # images in the evaluation set
+    n_kept: int  # of those, passing the filter
     format_version: int = 1
 
 

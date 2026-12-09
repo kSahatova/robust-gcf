@@ -24,7 +24,7 @@ from robust_gcf.cf.base import CFMethod
 from robust_gcf.cf.store import cf_dir, is_finished, save_cfs
 from robust_gcf.core.schemas import CFRecord
 from robust_gcf.core.task import TaskContext, pick_device
-from robust_gcf.data.evalset import EvalSet, load_evalset
+from robust_gcf.data.perturbations import is_clean, load_inputs
 from robust_gcf.data.preprocessing import from_minus_one_one, to_minus_one_one
 
 log = logging.getLogger(__name__)
@@ -41,14 +41,12 @@ def generate_cfs(method: CFMethod, ctx: TaskContext, inputs: str = "clean", seed
     """
     if ctx.variant != "m0":
         raise ValueError(f"CFs are made with M0 only, got classifier variant {ctx.variant!r}")
-    if inputs != "clean":
-        raise NotImplementedError(f"input set {inputs!r}: only 'clean' exists until perturbations are added")
     out_dir = cf_dir(ctx, method.name, inputs)
     if is_finished(out_dir) and not overwrite:
         raise FileExistsError(f"{out_dir} already holds finished CFs; pass overwrite=True to replace them")
 
     device = pick_device(device)
-    evalset = load_evalset(ctx)
+    evalset = load_inputs(ctx, inputs)  # the evaluation set or a perturbed copy of it
     n_images = len(evalset) if max_images is None else min(max_images, len(evalset))
     log.info(f"{method.name} on {ctx.name}/{inputs}: {n_images} of {len(evalset)} images, "
              f"batch size {batch_size}, device {device}")
@@ -108,11 +106,19 @@ def _duration(seconds: float) -> str:
     return f"{seconds / 3600:.1f} h"
 
 
-def _method_input(method: CFMethod, ctx: TaskContext, evalset: EvalSet, positions) -> torch.Tensor:
-    """Factuals at the method's resolution and in its value range."""
-    needs_other_resolution = method.resolution not in (None, evalset.spec.cache_resolution)
-    cache = ctx.cache(method.resolution) if needs_other_resolution else None
-    x = evalset.tensor(positions, cache=cache)
+def _method_input(method: CFMethod, ctx: TaskContext, evalset, positions) -> torch.Tensor:
+    """Factuals at the method's resolution and in its value range.
+
+    Another resolution: clean factuals are read from that cache; perturbed ones exist only at
+    the evaluation-set resolution and are resized (bilinear, antialias), noise included.
+    """
+    x = evalset.tensor(positions)
+    if method.resolution not in (None, x.shape[-1]):
+        if is_clean(evalset):
+            x = evalset.tensor(positions, cache=ctx.cache(method.resolution))
+        else:
+            x = F.interpolate(x, size=(method.resolution, method.resolution), mode="bilinear",
+                              align_corners=False, antialias=True)
     return to_minus_one_one(x) if method.value_range == "-11" else x
 
 

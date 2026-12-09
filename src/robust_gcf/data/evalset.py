@@ -12,10 +12,13 @@ Layout: outputs/evalsets/{dataset}/{target}/
     evalset.json       EvalSetSpec, written last (marks a complete set)
 
 Fixed once: `build_evalset` refuses to overwrite an existing set unless asked to.
+`reduce_evalset` shrinks a stored set to a seeded random subset of it (100 -> 50 for E1, decision
+log 2026-12-09); the full set is kept in full_n{N}/ next to it. eval_ids keep their values.
 """
 from __future__ import annotations
 
 import math
+import shutil
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
@@ -103,6 +106,29 @@ def build_evalset(ctx, n: int = 100, min_confidence: float = 0.7, seed: int = 0,
                 n_positive=len(f), n_candidates=n_cand, cache_resolution=cache.manifest.resolution,
                 crop=cache.manifest.crop).save(out / SPEC)
     return out
+
+
+def reduce_evalset(ctx, n: int) -> Path:
+    """Keep `n` images of the stored evaluation set, drawn at random with the set's own seed.
+    The full set is copied to full_n{N}/ first. A uniform draw from a uniform
+    draw is again a uniform draw from the candidates, so the selection rule is unchanged.
+    """
+    full = load_evalset(ctx)
+    if full.spec.reduced_from is not None:
+        raise ValueError(f"{full.path} was already reduced from {full.spec.reduced_from} images")
+    if n >= len(full):
+        raise ValueError(f"the evaluation set has {len(full)} images, cannot reduce it to {n}")
+    backup = full.path / f"full_n{len(full)}"
+    backup.mkdir(exist_ok=True)
+    for name in (MANIFEST, IMAGES, SPEC):
+        shutil.copy2(full.path / name, backup / name)
+
+    pick = np.sort(np.random.default_rng(full.spec.seed).choice(len(full), size=n, replace=False))
+    (full.path / SPEC).unlink()  # incomplete until the spec is rewritten
+    full.items.iloc[pick].reset_index(drop=True).to_parquet(full.path / MANIFEST, index=False)
+    np.save(full.path / IMAGES, np.ascontiguousarray(full.images[pick]))
+    full.spec.replace(n=n, reduced_from=len(full)).save(full.path / SPEC)
+    return full.path
 
 
 class EvalSet:

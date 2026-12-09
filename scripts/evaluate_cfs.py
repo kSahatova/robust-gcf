@@ -24,7 +24,7 @@ import pandas as pd
 from robust_gcf.cf import cf_dir, evaluate_cfs, is_finished, load_cfs, summarize
 from robust_gcf.core.paths import metrics_dir
 from robust_gcf.core.task import load_task
-from robust_gcf.data.evalset import load_evalset
+from robust_gcf.data.perturbations import load_inputs
 
 
 def plot_examples(factuals: np.ndarray, cfs: np.ndarray, per_image: pd.DataFrame, title: str):
@@ -82,7 +82,7 @@ def main():
             summaries.append({"method": method, "inputs": inputs, **summary})
 
             shown = np.arange(min(args.n_show, len(per_image)))
-            fig = plot_examples(load_evalset(ctx).tensor(shown).numpy(), load_cfs(cfs_folder)[0][shown],
+            fig = plot_examples(load_inputs(ctx, inputs).tensor(shown).numpy(), load_cfs(cfs_folder)[0][shown],
                                 per_image.iloc[shown], f"{label}, {args.task}")
             fig.savefig(out / f"examples_{inputs}_{method}.png", dpi=120)
             plt.close(fig)
