@@ -20,6 +20,8 @@ train = ["lightning>=2.0", "torchmetrics>=1.0", "hydra-core>=1.3"]
 ae = ["safetensors", "lpips>=0.1.4"]
 medmnist = ["medmnist>=3.0"]
 viz = ["matplotlib>=3.5", "pyyaml"]
+# KID of the CFs (scripts/evaluate_kid.py): the FID Inception network of torch-fidelity.
+kid = ["torchmetrics>=1.0", "torch-fidelity"]
 test = ["pytest"]
 
 [tool.setuptools.packages.find]
