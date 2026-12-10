@@ -1,8 +1,8 @@
 """E2: judge the stored M0 CFs of one task with every classifier variant (model robustness).
 
 Examples (from the repository root):
-    python scripts/evaluate_e2.py --task celeba_smiling --methods gcd hvae revise
-    python scripts/evaluate_e2.py --task celeba_smiling --methods revise --variants seed_1 seed_2
+    python scripts/evaluate_model_changes.py --task celeba_smiling --methods gcd hvae revise
+    python scripts/evaluate_model_changes.py --task celeba_smiling --methods revise --variants seed_1 seed_2
 
 Needs the CFs (scripts/generate_cfs.py) and the variants (scripts/train_classifier.py
 variant=seed seed=k). Nothing is regenerated. See robust_gcf/evaluation/e2.py for the metrics.
@@ -19,7 +19,7 @@ import pandas as pd
 from robust_gcf.cf import cf_dir, is_finished
 from robust_gcf.core.paths import metrics_dir
 from robust_gcf.core.task import load_task
-from robust_gcf.evaluation.e2 import (evaluate_under_variant, find_variants, summarize_changes,
+from robust_gcf.evaluation.experiment_model_changes import (evaluate_under_variant, find_variants, summarize_changes,
                                       summarize_variants)
 from robust_gcf.evaluation.tables import update_csv
 

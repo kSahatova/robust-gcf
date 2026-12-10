@@ -1,8 +1,8 @@
 """E1: compare each method's clean CFs with its CFs of the perturbed copies (input robustness).
 
 Examples (from the repository root):
-    python scripts/evaluate_e1.py --task celeba_smiling --methods hvae revise gcd
-    python scripts/evaluate_e1.py --task chestmnist_effusion --methods revise --levels gaussian_0.003
+    python scripts/evaluate_input_changes.py --task celeba_smiling --methods hvae revise gcd
+    python scripts/evaluate_input_changes.py --task chestmnist_effusion --methods revise --levels gaussian_0.003
 
 Needs, per method, the clean CFs made with --same-images-as and the CFs of each perturbed copy
 (scripts/generate_cfs.py). Pairs are matched by eval_id. See robust_gcf/evaluation/e1.py for the
@@ -67,7 +67,7 @@ def main():
     for row in summary.itertuples():
         print(f"[e1] {row.method}, {row.inputs} ({row.n_pairs} pairs): cf L1 {row.cf_l1_mean:.4f}, "
               f"sensitivity {row.sensitivity_l1_median:.2f} (rec. {row.sensitivity_rec_l1_median:.2f}; median), delta cos {row.delta_cosine_mean:.3f}, "
-              f"top-5% IoU {row.top_iou_mean:.3f}, LPIPS {row.cf_lpips_mean:.4f}, SSIM {row.cf_ssim_mean:.3f}, "
+              f"edit IoU {row.edit_iou_mean:.3f}, LPIPS {row.cf_lpips_mean:.4f}, SSIM {row.cf_ssim_mean:.3f}, "
               f"same validity {row.same_validity:.2f}, |dp| {row.confidence_diff_mean:.4f}")
     print(f"[e1] wrote e1_per_image.csv and e1_summary.csv to {out}")
 
