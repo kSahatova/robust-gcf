@@ -21,9 +21,11 @@ the two change maps. Pixel values are in [0, 1]; images (N, C, R, R) float32.
                          above 1 when the editing step adds instability (E1's main question)
 2. Do the two CFs make the same change? (the main group)
     delta_cosine         cos(delta, delta') over all pixels and channels
-    top_iou              IoU of the top `TOP_FRACTION` (5%) pixels by |delta| and by |delta'|
-                         (per pixel: mean over channels)
+    edit_iou             soft IoU of the whole change maps, sum min(|delta|, |delta'|) /
+                         sum max(|delta|, |delta'|) over all pixels (per pixel: mean over
+                         channels); 1 only when the two edits have the same size everywhere
     edit_size_diff       | rms(delta) - rms(delta') |, with edit_l2 and edit_l2_perturbed
+    edit_l1              proximity of the clean CF, L1(x, x_cf) = mean |delta|
 3. Is the outcome the same?
     valid, valid_perturbed   M0 calls the CF negative (centered p < 0.5, i.e. raw p < threshold)
     same_validity
@@ -44,9 +46,6 @@ from robust_gcf.cf.store import cf_dir, load_cfs
 from robust_gcf.core.task import TaskContext, pick_device
 from robust_gcf.data.perturbations import centered_classifier, load_inputs, predict_proba
 
-TOP_FRACTION = 0.05
-
-
 # ---- metrics on batches of images (N, C, R, R), one value per image
 
 def mean_abs(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -65,16 +64,14 @@ def cosine(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         return np.where(norms > 0, (a * b).sum(1) / norms, np.nan)
 
 
-def top_iou(a: np.ndarray, b: np.ndarray, fraction: float = TOP_FRACTION) -> np.ndarray:
-    """IoU of the top `fraction` of pixels by |a| and by |b| (channel mean), per image."""
-    a, b = np.abs(a).mean(1).reshape(len(a), -1), np.abs(b).mean(1).reshape(len(b), -1)
-    k = max(1, int(round(fraction * a.shape[1])))
-    out = np.empty(len(a))
-    for i in range(len(a)):
-        top_a = set(np.argpartition(-a[i], k - 1)[:k])
-        top_b = set(np.argpartition(-b[i], k - 1)[:k])
-        out[i] = len(top_a & top_b) / len(top_a | top_b)
-    return out
+def edit_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Soft IoU of |a| and |b| (channel mean) over all pixels, per image:
+    sum min(|a|, |b|) / sum max(|a|, |b|); NaN where both maps are all zero."""
+    a = np.abs(a).mean(1).reshape(len(a), -1).astype(np.float64)
+    b = np.abs(b).mean(1).reshape(len(b), -1).astype(np.float64)
+    union = np.maximum(a, b).sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(union > 0, np.minimum(a, b).sum(1) / union, np.nan)
 
 
 def ssim(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -177,14 +174,15 @@ def evaluate_pairs(ctx: TaskContext, method: str, inputs: str, device=None) -> p
         cf_l1=cf_l1, cf_l2=cf_l2, cf_lpips=lpips_distance(cf, cf_p, device), cf_ssim=ssim(cf, cf_p),
         sensitivity_l1=sensitivity_l1, sensitivity_l2=sensitivity_l2,
         rec_l1=rec_l1, sensitivity_rec_l1=sensitivity_rec_l1, edit_amplification=edit_amplification,
-        delta_cosine=cosine(delta, delta_p), top_iou=top_iou(delta, delta_p),
-        edit_l2=edit_l2, edit_l2_perturbed=edit_l2_p, edit_size_diff=np.abs(edit_l2 - edit_l2_p),
+        delta_cosine=cosine(delta, delta_p), edit_iou=edit_iou(delta, delta_p),
+        edit_l1=mean_abs(cf, x), edit_l2=edit_l2, edit_l2_perturbed=edit_l2_p, edit_size_diff=np.abs(edit_l2 - edit_l2_p),
         p_cf=p_cf, p_cf_perturbed=p_cf_p, valid=p_cf < 0.5, valid_perturbed=p_cf_p < 0.5,
         same_validity=(p_cf < 0.5) == (p_cf_p < 0.5), confidence_diff=np.abs(p_cf - p_cf_p))
 
 
 SUMMARY_METRICS = ("cf_l1", "cf_lpips", "cf_ssim", "sensitivity_l1", "sensitivity_rec_l1",
-                   "edit_amplification", "delta_cosine", "top_iou", "edit_size_diff", "confidence_diff")
+                   "edit_amplification", "delta_cosine", "edit_iou", "edit_l1",
+                   "edit_size_diff", "confidence_diff")
 
 
 def summarize(per_image: pd.DataFrame) -> pd.DataFrame:

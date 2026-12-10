@@ -4,7 +4,7 @@
                             (scripts/evaluate_input_changes.py). Rows: task, noise level sigma, method.
                             Columns: CF L1, SSIM, sensitivity, sensitivity of the reconstructions
                             (baseline), edit amplification (their ratio, per image), change-map
-                            cosine, top-5% IoU (no LPIPS). Sensitivities and edit amplification are
+                            cosine, soft IoU of the change maps (no LPIPS). Sensitivities and edit amplification are
                             medians over images (heavy-tailed); the others are means.
 --experiment model_changes  E2, model robustness. Reads outputs/metrics/{dataset}/{task}/e2_by_change.csv
                             (scripts/evaluate_model_changes.py), CFs of the clean inputs. Rows: task,
@@ -56,7 +56,7 @@ EXPERIMENTS = {
             (r"Sens.\ (rec.)", lambda r: number(getattr(r, "sensitivity_rec_l1_median", float("nan")), "{:.2f}")),
             (r"Edit ampl.\ $\downarrow$", lambda r: number(getattr(r, "edit_amplification_median", float("nan")), "{:.2f}")),
             (r"$\cos(\delta, \delta')$ $\uparrow$", lambda r: f"{r.delta_cosine_mean:.3f}"),
-            (r"Top-5\% IoU $\uparrow$", lambda r: f"{r.top_iou_mean:.3f}")],
+            (r"IoU$(\delta, \delta')$ $\uparrow$", lambda r: f"{r.edit_iou_mean:.3f}")],
         "caption": (r"E1, input robustness: CFs of clean and Gaussian-perturbed inputs ($\sigma$ per task). "
                     r"L1 and SSIM between the two CFs; sensitivity $= d(x_{cf}, x'_{cf}) / d(x, x')$ in L1 "
                     r"(median over images); sens.\ (rec.) the same for the method's reconstructions "
@@ -64,8 +64,10 @@ EXPERIMENTS = {
                     r"edit ampl.\ $= d(x_{cf}, x'_{cf}) / d(\mathrm{rec}(x), \mathrm{rec}(x'))$ (median), "
                     r"about 1 when the CF is as stable as its reconstruction, above 1 when the edit adds "
                     r"instability; "
-                    r"$\cos(\delta, \delta')$ and top-5\% IoU compare the change maps "
-                    r"$\delta = x_{cf} - x$, $\delta' = x'_{cf} - x'$. Means over the paired images unless noted."),
+                    r"$\cos(\delta, \delta')$ and the soft IoU "
+                    r"$\sum \min(|\delta|, |\delta'|) / \sum \max(|\delta|, |\delta'|)$ over all pixels compare "
+                    r"the change maps $\delta = x_{cf} - x$, $\delta' = x'_{cf} - x'$. "
+                    r"Means over the paired images unless noted."),
     },
     "model_changes": {
         "file": "e2_by_change.csv", "label": "tab:e2", "inputs": "clean",
