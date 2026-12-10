@@ -13,7 +13,7 @@ Changes for this pipeline:
   * the target is always the negative class (CFs go positive -> negative), not 1 - prediction;
   * fp16 only on CUDA.
 
-Needs {data_root}/pretrained/dime/ddpm-celeba.pt (see README.md). CelebA only.
+Needs {outputs_root}/dime/ddpm-celeba.pt (see README.md). CelebA only.
 The vendored code is in core/ (DiME and OpenAI's guided-diffusion, MIT: LICENSE, core/LICENSE).
 """
 from __future__ import annotations
@@ -28,8 +28,12 @@ from cf_methods.dime.core.sample_utils import (PerceptualLoss, clean_class_cond_
                                                get_DiME_iterative_sampling)
 from cf_methods.dime.core.script_util import create_model_and_diffusion, model_and_diffusion_defaults
 from robust_gcf.cf.base import CFMethod
+from robust_gcf.core.task import TaskContext
 
-WEIGHTS = Path("pretrained") / "dime" / "ddpm-celeba.pt"
+DDPM_WEIGHTS = {
+    "celeba": "ddpm-celeba.pt",
+    "chestmnist": "ddpm-chestmnist.pt",
+}
 
 # DiME's README / test.sh (MODEL_FLAGS and SAMPLE_FLAGS)
 MODEL_FLAGS = dict(image_size=128, attention_resolutions="32,16,8", class_cond=False, diffusion_steps=500,
@@ -39,6 +43,13 @@ MODEL_FLAGS = dict(image_size=128, attention_resolutions="32,16,8", class_cond=F
 
 def build_method(**settings) -> "DiME":
     return DiME(**settings)
+
+
+def weights_path(ctx: TaskContext) -> Path:
+    """The DDPM weights, shared by all targets of the dataset."""
+    if ctx.dataset != "celeba":
+            raise NotImplementedError(f"DiME has no diffusion model for {ctx.dataset}")
+    return ctx.outputs_root / "dime" / DDPM_WEIGHTS[ctx.dataset]
 
 
 class FlatLogit(nn.Module):
@@ -80,9 +91,7 @@ class DiME(CFMethod):
 
     def setup(self, ctx, classifier, device) -> None:
         super().setup(ctx, classifier, device)
-        if ctx.dataset != "celeba":
-            raise NotImplementedError(f"DiME has no diffusion model for {ctx.dataset}")
-        weights = ctx.data_root / WEIGHTS
+        weights = weights_path(ctx)
         if not weights.exists():
             raise FileNotFoundError(f"{weights} does not exist; download ddpm-celeba.pt "
                                     f"(see cf_methods/dime/README.md)")
