@@ -127,6 +127,19 @@ def test_first_flip_takes_the_smallest_step_past_the_margin():
     assert extras[0]["step_size"] == pytest.approx(0.5)  # grid only
 
 
+def test_first_flip_stops_the_grid_early_with_the_same_result():
+    x = torch.full((1, 3, 8, 8), 0.45)  # first grid step past the flip: 0.5 (index 5 of 11)
+    full, chunked = fake_gcd(grid_chunk=11), fake_gcd(grid_chunk=2)
+    cf_full, extras_full = full.generate_batch(x)
+    cf_chunked, extras_chunked = chunked.generate_batch(x)
+    assert torch.equal(cf_full, cf_chunked) and extras_full == extras_chunked
+    assert full._autoencoder.n_rendered == 11 + 6  # whole grid + 6 bisection renders
+    assert chunked._autoencoder.n_rendered == 6 + 6  # chunks [0, .1] [.2, .3] [.4, .5], then bisection
+
+    _, extras = fake_gcd(grid_chunk=2).generate_batch(torch.full((1, 3, 8, 8), 1.5))  # no flip
+    assert extras[0]["step_size"] == pytest.approx(1.0)  # whole grid scanned, lowest logit
+
+
 def test_wrapper_without_a_flip():
     _, extras = fake_gcd().generate_batch(torch.full((1, 3, 8, 8), 1.5))
     assert extras[0]["smallest_flip_step"] is None

@@ -4,7 +4,10 @@ Per image: encode, render the image at a grid of step sizes along the direction,
     selection="first_flip" (default): the smallest step with centered logit <= -margin, refined by
         `n_refine` bisection steps between it and the grid step before. LPIPS to the factual grows
         with the step, so this is the most faithful CF that flips (decision log 2026-12-09).
-        If no step gets there, the lowest-logit image (not a valid CF).
+        If no step gets there, the lowest-logit image (not a valid CF). The grid is rendered in
+        chunks of `grid_chunk` steps, in increasing order, and stops after the chunk where the
+        logit first reaches -margin: later steps are never chosen, so the result is the same as
+        rendering the whole grid, at a fraction of the cost (the grid is ~94% of the work).
     selection="loss": the lowest counterfactual loss logit + lpips_weight * LPIPS (paper, Eq. 5 and
         Algorithm 3). The logit is unbounded below, so this overshoots far past the flip.
 
@@ -60,12 +63,13 @@ class GCD(CFMethod):
     def __init__(self, n_step_sizes: int = 128, max_step_size: float = 3.0, lpips_weight: float = 1.0,
                  encode_steps: int = ENCODE_STEPS, render_steps: int = RENDER_STEPS,
                  render_batch_size: int = 64, selection: str = "first_flip", margin: float = 0.0,
-                 n_refine: int = 6):
+                 n_refine: int = 6, grid_chunk: int = 32):
         if selection not in ("first_flip", "loss"):
             raise ValueError(f"selection must be 'first_flip' or 'loss', got {selection!r}")
         self.n_step_sizes, self.max_step_size = n_step_sizes, max_step_size
         self.lpips_weight = lpips_weight
         self.selection, self.margin, self.n_refine = selection, margin, n_refine
+        self.grid_chunk = grid_chunk
         self.encode_steps, self.render_steps = encode_steps, render_steps
         self.render_batch_size = render_batch_size
 
@@ -97,8 +101,7 @@ class GCD(CFMethod):
     def explain(self, factual, semantic, noise, direction):
         """(CF, extras) for one image: line search along `direction`, starting at step 0."""
         step_sizes = torch.linspace(0, self.max_step_size, self.n_step_sizes, device=factual.device)
-        candidates = self.render(noise, semantic + step_sizes[:, None] * direction)
-        logits, distances = self.score(candidates, factual)
+        step_sizes, candidates, logits, distances = self.scan(factual, semantic, noise, direction, step_sizes)
 
         if self.selection == "loss":
             best = counterfactual_loss(logits, distances, weight_lpips=self.lpips_weight).argmin().item()
@@ -111,7 +114,22 @@ class GCD(CFMethod):
             "step_size": step, "logit": logit.item(), "lpips": distance.item(),
             # step 0 is the plain reconstruction: its logit shows what the autoencoder alone changes
             "logit_reconstruction": logits[0].item(), "lpips_reconstruction": distances[0].item(),
+            # None if the grid has no flip, or (margin < 0 only) the scan stopped before one
             "smallest_flip_step": step_sizes[flipped[0]].item() if len(flipped) else None}
+
+    def scan(self, factual, semantic, noise, direction, step_sizes):
+        """(step sizes, images, logits, LPIPS) of the grid, rendered in increasing step order.
+        first_flip stops after the chunk where the logit first reaches -margin; "loss" needs all."""
+        chunk_size = self.grid_chunk if self.selection == "first_flip" else len(step_sizes)
+        candidates, logits, distances = [], [], []
+        for chunk in step_sizes.split(chunk_size):
+            images = self.render(noise, semantic + chunk[:, None] * direction)
+            chunk_logits, chunk_distances = self.score(images, factual)
+            candidates.append(images), logits.append(chunk_logits), distances.append(chunk_distances)
+            if self.selection == "first_flip" and (chunk_logits <= -self.margin).any():
+                break
+        n = sum(len(c) for c in candidates)
+        return step_sizes[:n], torch.cat(candidates), torch.cat(logits), torch.cat(distances)
 
     def first_flip(self, factual, semantic, noise, direction, step_sizes, candidates, logits, distances):
         """(step, CF, logit, LPIPS) at the smallest step with logit <= -margin: the first grid step
