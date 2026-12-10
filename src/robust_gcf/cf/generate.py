@@ -9,6 +9,7 @@ and shown as a progress bar when the output is a terminal.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -20,8 +21,8 @@ import torch.nn.functional as F
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from robust_gcf.cf.base import CFMethod
-from robust_gcf.cf.store import cf_dir, is_finished, save_cfs
+from robust_gcf.cf.base import CFMethod, load_method
+from robust_gcf.cf.store import cf_dir, is_finished, load_cfs, save_cfs
 from robust_gcf.core.schemas import CFRecord
 from robust_gcf.core.task import TaskContext, pick_device
 from robust_gcf.data.perturbations import is_clean, load_inputs
@@ -169,3 +170,57 @@ def _to_evalset_format(cfs: torch.Tensor, value_range: str, resolution: int) -> 
         cfs = F.interpolate(cfs, size=(resolution, resolution), mode="bilinear",
                             align_corners=False, antialias=True)
     return cfs.clamp(0, 1)
+
+
+RECONSTRUCTIONS, RECONSTRUCTIONS_INFO = "reconstructions.npy", "reconstructions.json"
+
+
+def method_from_config(config: dict) -> CFMethod:
+    """The method of a CF run, rebuilt with the settings in its config.json (keys that are not
+    constructor arguments, e.g. a resolution set during setup, are dropped)."""
+    import inspect
+    method = load_method(config["method"])
+    accepted = inspect.signature(type(method).__init__).parameters
+    return load_method(config["method"], **{k: v for k, v in config["method_config"].items() if k in accepted})
+
+
+def reconstruct_inputs(ctx: TaskContext, out_dir: Path, batch_size: int = 8, device=None,
+                       overwrite: bool = False) -> Path:
+    """Store the method's reconstructions (`CFMethod.reconstruct`, no edit) of the inputs of the
+    finished CF run in `out_dir`: same method settings, images and per-image seeds as the CFs, in
+    the evaluation-set format. Written next to the CFs as reconstructions.npy (rows in the order
+    of meta.parquet) and reconstructions.json (eval_ids, method_config, seed). E1 uses them as the
+    baseline sensitivity of the generative model alone."""
+    out_dir = Path(out_dir)
+    if (out_dir / RECONSTRUCTIONS_INFO).exists() and not overwrite:
+        raise FileExistsError(f"{out_dir} already holds reconstructions; pass overwrite=True to replace them")
+    _, meta, config = load_cfs(out_dir)
+    method = method_from_config(config)
+    device = pick_device(device)
+    method.setup(ctx, ctx.method_classifier(method.value_range, method.two_class, device), device)
+    input_set = load_inputs(ctx, config["inputs"])
+    position_of = {eval_id: i for i, eval_id in enumerate(input_set.eval_ids)}
+    positions = np.array([position_of[e] for e in meta["eval_id"]])
+    seed, batches = int(config["seed"]), []
+    started = time.perf_counter()
+    for start in range(0, len(positions), batch_size):
+        chunk = positions[start:start + batch_size]
+        x = _method_input(method, ctx, input_set, chunk).to(device)
+        if method.stochastic:  # seeded per image as the CFs were
+            outputs = []
+            for i, eval_id in enumerate(input_set.eval_ids[chunk]):
+                torch.manual_seed(image_seed(seed, eval_id))
+                outputs.append(method.reconstruct(x[i:i + 1]))
+            output = torch.cat(outputs)
+        else:
+            output = method.reconstruct(x)
+        resolution = input_set.tensor(chunk[:1]).shape[-1]
+        batches.append(_to_evalset_format(output.detach().float(), method.value_range, resolution).cpu().numpy())
+        log.info(f"reconstructed {min(start + batch_size, len(positions))} of {len(positions)} images")
+    (out_dir / RECONSTRUCTIONS_INFO).unlink(missing_ok=True)
+    np.save(out_dir / RECONSTRUCTIONS, np.concatenate(batches))
+    (out_dir / RECONSTRUCTIONS_INFO).write_text(json.dumps({
+        "eval_ids": [int(e) for e in meta["eval_id"]], "method_config": config["method_config"],
+        "seed": seed, "inputs": config["inputs"],
+        "seconds_per_image": (time.perf_counter() - started) / len(positions)}, indent=2), encoding="utf-8")
+    return out_dir

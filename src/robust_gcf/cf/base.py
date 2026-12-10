@@ -29,6 +29,7 @@ Contract:
     logit 0 (ThresholdCentered): a method's own argmax / `z > 0` / `p > 0.5` decision agrees
     with the stored threshold. Validity is judged afterwards on the raw M0, not by the method.
   * Direction is always positive -> negative (target class = label 0 = logit < 0).
+  * `reconstruct` (optional): the same pipeline with no edit, e.g. decode(encode(x)).
 """
 from __future__ import annotations
 
@@ -57,6 +58,12 @@ class CFMethod(ABC):
     @abstractmethod
     def generate_batch(self, x: torch.Tensor) -> BatchResult:
         ...
+
+    def reconstruct(self, x: torch.Tensor) -> torch.Tensor:
+        """The method's generative model applied to `x` with no edit (same range, shape and
+        randomness as `generate_batch`): the baseline E1 compares CFs against, as a CF can be no
+        more stable than the reconstruction it is built from. Optional."""
+        raise NotImplementedError(f"{self.name} has no reconstruction")
 
     def config(self) -> Dict[str, Any]:
         """Hyperparameters recorded in config.json. Override to add more."""

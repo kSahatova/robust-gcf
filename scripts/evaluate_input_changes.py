@@ -19,7 +19,7 @@ from robust_gcf.cf import cf_dir, is_finished
 from robust_gcf.core.paths import evalset_dir, metrics_dir
 from robust_gcf.core.task import load_task
 from robust_gcf.data.perturbations import SPEC
-from robust_gcf.evaluation.e1 import evaluate_pairs, summarize
+from robust_gcf.evaluation.experiment_input_changes import evaluate_pairs, summarize
 from robust_gcf.evaluation.tables import update_csv
 
 
@@ -66,7 +66,7 @@ def main():
     summary = update_csv(out / "e1_summary.csv", summarize(per_image), ["method", "inputs"])
     for row in summary.itertuples():
         print(f"[e1] {row.method}, {row.inputs} ({row.n_pairs} pairs): cf L1 {row.cf_l1_mean:.4f}, "
-              f"sensitivity {row.sensitivity_l1_median:.2f} (median), delta cos {row.delta_cosine_mean:.3f}, "
+              f"sensitivity {row.sensitivity_l1_median:.2f} (rec. {row.sensitivity_rec_l1_median:.2f}; median), delta cos {row.delta_cosine_mean:.3f}, "
               f"top-5% IoU {row.top_iou_mean:.3f}, LPIPS {row.cf_lpips_mean:.4f}, SSIM {row.cf_ssim_mean:.3f}, "
               f"same validity {row.same_validity:.2f}, |dp| {row.confidence_diff_mean:.4f}")
     print(f"[e1] wrote e1_per_image.csv and e1_summary.csv to {out}")

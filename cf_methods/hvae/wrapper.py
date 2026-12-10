@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import torch
 
-from cf_methods.hvae.model import TARGET_CLASS, from_vaex, hvae_dir, load_hvae, to_vaex
+from cf_methods.hvae.model import TARGET_CLASS, classifier_log_probs, from_vaex, hvae_dir, load_hvae, to_vaex
+from cf_methods.hvae.vaex.data.structures import Inputs
 from robust_gcf.cf.base import CFMethod
 
 
@@ -35,9 +36,18 @@ class HVAE(CFMethod):
     def setup(self, ctx, classifier, device) -> None:
         super().setup(ctx, classifier, device)
         self._vaex = load_hvae(hvae_dir(ctx), map_location=device)
+        self._condition = ctx.method_classifier("01", two_class=True, device=device)  # as in training
 
     @torch.no_grad()
     def generate_batch(self, x):
         image = to_vaex(x, self._vaex.settings["x_dim"])
         cfs = self._vaex.generate_counterfactual(image, TARGET_CLASS, self.relaxation).recon
         return from_vaex(cfs.float(), x.shape[-1])
+
+    @torch.no_grad()
+    def reconstruct(self, x):
+        """The HVAE's reconstruction under M0's own probability (its training objective),
+        latents sampled as for the CFs."""
+        image = to_vaex(x, self._vaex.settings["x_dim"])
+        recon = self._vaex(Inputs(image, log_probs=classifier_log_probs(self._condition, x))).recon
+        return from_vaex(recon.float(), x.shape[-1])

@@ -3,8 +3,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from robust_gcf.evaluation.e1 import cosine, mean_abs, rms, ssim, top_iou
-from robust_gcf.evaluation.e2 import change_kind, summarize_changes, summarize_variants
+from robust_gcf.evaluation.experiment_input_changes import cosine, mean_abs, rms, ssim, top_iou
+from robust_gcf.evaluation.experiment_model_changes import change_kind, summarize_changes, summarize_variants
 from robust_gcf.evaluation.tables import update_csv
 
 
@@ -51,3 +51,21 @@ def test_update_csv_replaces_only_the_rows_recomputed(tmp_path):
     update_csv(path, pd.DataFrame({"method": ["a", "b"], "value": [1, 2]}), ["method"])
     table = update_csv(path, pd.DataFrame({"method": ["b", "c"], "value": [20, 30]}), ["method"])
     assert table.to_dict("list") == {"method": ["a", "b", "c"], "value": [1, 20, 30]}
+
+
+def test_reconstructions_are_used_only_with_matching_settings(tmp_path):
+    import json
+    from robust_gcf.cf.generate import RECONSTRUCTIONS, RECONSTRUCTIONS_INFO
+    from robust_gcf.evaluation.experiment_input_changes import load_reconstructions
+    assert load_reconstructions(tmp_path, [1], {"a": 1}) is None  # none stored
+    np.save(tmp_path / RECONSTRUCTIONS, np.arange(3, dtype=np.float32).reshape(3, 1, 1, 1))
+    (tmp_path / RECONSTRUCTIONS_INFO).write_text(json.dumps({"eval_ids": [5, 7, 9], "method_config": {"a": 1}}))
+    assert load_reconstructions(tmp_path, [9, 5], {"a": 1}).flatten().tolist() == [2, 0]  # by eval_id
+    assert load_reconstructions(tmp_path, [9], {"a": 2}) is None  # other settings than the CFs
+    assert load_reconstructions(tmp_path, [8], {"a": 1}) is None  # image missing
+
+
+def test_method_from_config_drops_settings_that_are_not_arguments():
+    from robust_gcf.cf.generate import method_from_config
+    method = method_from_config({"method": "revise", "method_config": {"distance_weight": 10, "resolution": 128}})
+    assert method.distance_weight == 10

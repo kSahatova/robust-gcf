@@ -94,6 +94,11 @@ class REVISE(CFMethod):
     def decode(self, z: torch.Tensor) -> torch.Tensor:
         return self._autoencoder.decode(z).clamp(0, 1)
 
+    @torch.no_grad()
+    def reconstruct(self, x: torch.Tensor) -> torch.Tensor:
+        """decode(encoder mean): where the optimisation starts."""
+        return self.decode(self._autoencoder.encode(x))
+
     def compute_loss(self, cf: torch.Tensor, reference: torch.Tensor):
         """(loss, centered logit, distance), each of shape (B,): one value per image."""
         logit = self.classifier(cf).view(-1)

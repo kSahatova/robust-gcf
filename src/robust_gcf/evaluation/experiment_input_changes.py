@@ -11,6 +11,14 @@ the two change maps. Pixel values are in [0, 1]; images (N, C, R, R) float32.
     cf_ssim              SSIM(x_cf, x'_cf) (structure based; more meaningful than LPIPS on X-rays)
     sensitivity_l1/_l2   cf distance / input distance d(x, x'): above 1 the method amplifies the
                          input change
+    sensitivity_rec_l1   the same for the method's reconstructions with no edit,
+                         d(rec(x), rec(x')) / d(x, x') (scripts/reconstruct_inputs.py): what the
+                         generative model alone does to the noise. A VAE projects noisy inputs
+                         back onto smooth images, so a CF sensitivity below 1 may be inherited
+                         from it rather than earned by the explanation.
+    edit_amplification   sensitivity_l1 / sensitivity_rec_l1 = d(cf, cf') / d(rec, rec'): about 1
+                         when the CF is as stable as the reconstruction it is built from; clearly
+                         above 1 when the editing step adds instability (E1's main question)
 2. Do the two CFs make the same change? (the main group)
     delta_cosine         cos(delta, delta') over all pixels and channels
     top_iou              IoU of the top `TOP_FRACTION` (5%) pixels by |delta| and by |delta'|
@@ -23,12 +31,15 @@ the two change maps. Pixel values are in [0, 1]; images (N, C, R, R) float32.
 """
 from __future__ import annotations
 
-from typing import Dict, Tuple
+import json
+from pathlib import Path
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 import torch
 
+from robust_gcf.cf.generate import RECONSTRUCTIONS, RECONSTRUCTIONS_INFO
 from robust_gcf.cf.store import cf_dir, load_cfs
 from robust_gcf.core.task import TaskContext, pick_device
 from robust_gcf.data.perturbations import centered_classifier, load_inputs, predict_proba
@@ -92,9 +103,25 @@ def lpips_distance(a: np.ndarray, b: np.ndarray, device=None, batch_size: int = 
 
 # ---- pairing and evaluation
 
+def load_reconstructions(folder: Path, eval_ids, method_config: dict) -> Optional[np.ndarray]:
+    """The stored reconstructions of a CF run for `eval_ids`, or None if there are none, or if
+    they were made with other method settings than the CFs."""
+    info_path = Path(folder) / RECONSTRUCTIONS_INFO
+    if not info_path.exists():
+        return None
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    if info["method_config"] != method_config:
+        return None
+    position = {e: i for i, e in enumerate(info["eval_ids"])}
+    if any(int(e) not in position for e in eval_ids):
+        return None
+    return np.load(Path(folder) / RECONSTRUCTIONS)[[position[int(e)] for e in eval_ids]]
+
+
 def load_pairs(ctx: TaskContext, method: str, inputs: str) -> Tuple[pd.DataFrame, Dict[str, np.ndarray]]:
     """The images of the perturbed CF run `inputs` that the clean run also holds, in the
-    perturbed run's order: (eval_ids frame, {x, x_p, cf, cf_p})."""
+    perturbed run's order: (eval_ids frame, {x, x_p, cf, cf_p, rec, rec_p}); rec and rec_p are
+    None unless both runs have reconstructions made with their settings."""
     cf_clean, meta_clean, config_clean = load_cfs(cf_dir(ctx, method, "clean"))
     cf_pert, meta_pert, config = load_cfs(cf_dir(ctx, method, inputs))
     if config["inputs"] != inputs:
@@ -114,7 +141,11 @@ def load_pairs(ctx: TaskContext, method: str, inputs: str) -> Tuple[pd.DataFrame
         "x": evalset.tensor([evalset_position[e] for e in eval_ids]).numpy(),
         "x_p": perturbed.tensor([perturbed_position[e] for e in eval_ids]).numpy(),
         "cf": cf_clean[[clean_position[e] for e in eval_ids]],
-        "cf_p": cf_pert[keep]}
+        "cf_p": cf_pert[keep],
+        "rec": load_reconstructions(cf_dir(ctx, method, "clean"), eval_ids, config_clean["method_config"]),
+        "rec_p": load_reconstructions(cf_dir(ctx, method, inputs), eval_ids, config["method_config"])}
+    if images["rec"] is None or images["rec_p"] is None:
+        images["rec"] = images["rec_p"] = None
     frame = pd.DataFrame({"eval_id": eval_ids})
     frame.attrs.update(n_unpaired=len(meta_pert) - len(keep), sigma=perturbed.spec.sigma)
     return frame, images
@@ -135,19 +166,25 @@ def evaluate_pairs(ctx: TaskContext, method: str, inputs: str, device=None) -> p
     edit_l2, edit_l2_p = rms(delta), rms(delta_p)
     with np.errstate(invalid="ignore", divide="ignore"):
         sensitivity_l1, sensitivity_l2 = cf_l1 / input_l1, cf_l2 / input_l2
+        if im["rec"] is not None:
+            rec_l1 = mean_abs(im["rec"], im["rec_p"])
+            sensitivity_rec_l1, edit_amplification = rec_l1 / input_l1, cf_l1 / rec_l1
+        else:
+            rec_l1 = sensitivity_rec_l1 = edit_amplification = np.full(len(frame), np.nan)
     return frame.assign(
         method=method, inputs=inputs, sigma=frame.attrs["sigma"],
         input_l1=input_l1, input_l2=input_l2,
         cf_l1=cf_l1, cf_l2=cf_l2, cf_lpips=lpips_distance(cf, cf_p, device), cf_ssim=ssim(cf, cf_p),
         sensitivity_l1=sensitivity_l1, sensitivity_l2=sensitivity_l2,
+        rec_l1=rec_l1, sensitivity_rec_l1=sensitivity_rec_l1, edit_amplification=edit_amplification,
         delta_cosine=cosine(delta, delta_p), top_iou=top_iou(delta, delta_p),
         edit_l2=edit_l2, edit_l2_perturbed=edit_l2_p, edit_size_diff=np.abs(edit_l2 - edit_l2_p),
         p_cf=p_cf, p_cf_perturbed=p_cf_p, valid=p_cf < 0.5, valid_perturbed=p_cf_p < 0.5,
         same_validity=(p_cf < 0.5) == (p_cf_p < 0.5), confidence_diff=np.abs(p_cf - p_cf_p))
 
 
-SUMMARY_METRICS = ("cf_l1", "cf_lpips", "cf_ssim", "sensitivity_l1", "delta_cosine", "top_iou",
-                   "edit_size_diff", "confidence_diff")
+SUMMARY_METRICS = ("cf_l1", "cf_lpips", "cf_ssim", "sensitivity_l1", "sensitivity_rec_l1",
+                   "edit_amplification", "delta_cosine", "top_iou", "edit_size_diff", "confidence_diff")
 
 
 def summarize(per_image: pd.DataFrame) -> pd.DataFrame:

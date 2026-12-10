@@ -98,6 +98,10 @@ class GCD(CFMethod):
         semantic = self._autoencoder.encode(x)
         return semantic, self._autoencoder.invert(x, semantic, self.encode_steps)
 
+    def reconstruct(self, x):
+        """Encode and render with no step along the direction (step 0 of the grid)."""
+        return torch.cat([self.render(noise, semantic[None]) for semantic, noise in zip(*self.encode(x))])
+
     def explain(self, factual, semantic, noise, direction):
         """(CF, extras) for one image: line search along `direction`, starting at step 0."""
         step_sizes = torch.linspace(0, self.max_step_size, self.n_step_sizes, device=factual.device)
