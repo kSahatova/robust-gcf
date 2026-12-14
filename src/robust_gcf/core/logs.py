@@ -2,6 +2,7 @@
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -47,3 +48,9 @@ def setup_logging(log_file: Optional[Path] = None, level: int = logging.INFO) ->
         file_handler.setFormatter(logging.Formatter(FORMAT, DATE_FORMAT))
         handlers.append(file_handler)
     logging.basicConfig(level=level, handlers=handlers, force=True)
+
+
+def minutes(since: float) -> str:
+    """Time since `since` (time.perf_counter), as minutes or hours."""
+    elapsed = (time.perf_counter() - since) / 60
+    return f"{elapsed:.1f} min" if elapsed < 90 else f"{elapsed / 60:.1f} h"

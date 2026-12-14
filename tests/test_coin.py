@@ -96,6 +96,8 @@ def test_train_then_generate(ctx):
     assert config["explainer"]["channels"] == TINY["channels"] and config["epochs_run"] == 1
     assert {"val/g_loss", "val/d_loss", "val/identity_l1", "val/cf_success"} <= set(config["val"])
     assert (out / "samples" / "epoch000.png").exists() and (out / "lightning" / "last.ckpt").exists()
+    train_log = (out / "train.log").read_text(encoding="utf-8")
+    assert "epoch 1 of 1 done" in train_log and "cf_success" in train_log and "saved to" in train_log
     with pytest.raises(FileExistsError):
         coin_train.main(args)
 

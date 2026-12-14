@@ -50,7 +50,7 @@ from tqdm import tqdm
 from cf_methods.gcd.losses import counterfactual_loss
 from cf_methods.gcd.proxy import ProxyMLP, train_proxy
 from cf_methods.gcd.wrapper import GCD, direction_path
-from robust_gcf.core.logs import setup_logging
+from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task, pick_device
 from robust_gcf.data.evalset import score_positives, select_evalset
 from robust_gcf.data.preprocessing import to_float_chw, to_minus_one_one
@@ -134,12 +134,6 @@ def main():
              + (f", cosines between g-directions {min(g_cosines):.3f} to {max(g_cosines):.3f}" if g_cosines else ""))
     log.info(f"done in {minutes(started)}: {names[chosen]}, flip rate {summary['chosen']['flip_rate_selection']:.3f} "
              f"(selection), {summary['heldout']['flip_rate']:.3f} (held-out) -> {out}")
-
-
-def minutes(since: float) -> str:
-    """Time since `since` (time.perf_counter), as minutes or hours."""
-    elapsed = (time.perf_counter() - since) / 60
-    return f"{elapsed:.1f} min" if elapsed < 90 else f"{elapsed / 60:.1f} h"
 
 
 # ---------------------------------------------------------------- images

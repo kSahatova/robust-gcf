@@ -35,12 +35,15 @@ Output: outputs/coin/{target}/{variant}/
     samples/epochNNN.png    validation inputs, CFs, |x - x_cf| (rows)
     lightning/last.ckpt     Lightning checkpoint, discriminator included (continue with --resume)
     logs/metrics.csv        CSVLogger
+    train.log               the stages of every run (appended): settings, per-epoch metrics, timings
 """
 from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
+import time
 from pathlib import Path
 
 import torch
@@ -57,9 +60,13 @@ except ImportError:  # pragma: no cover
 
 from cf_methods.coin.model import (IDENTITY, INPAINT, MODEL_FILE, build_discriminator, build_explainer, coin_dir,
                                    condition_of, save_coin)
+from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
 from robust_gcf.training.utils import trainer_precision
+
+log = logging.getLogger(__name__)
+EPOCH_METRICS = ("cf_success", "cf_l1", "identity_l1", "g_loss", "d_loss")  # logged after each epoch
 
 
 def kl_divergence(p_pred: torch.Tensor, p_true: torch.Tensor, eps: float = 1e-5) -> torch.Tensor:
@@ -93,11 +100,15 @@ class LitCOIN(pl.LightningModule):
             p.requires_grad_(False)
         self._batches_seen = 0
         self._val_samples = None
+        self._epoch_started = None
 
     def train(self, mode: bool = True):
         super().train(mode)
         self.classifier.eval()  # frozen M0, BatchNorm statistics included
         return self
+
+    def on_train_epoch_start(self):
+        self._epoch_started = time.perf_counter()
 
     def p_positive(self, x: torch.Tensor) -> torch.Tensor:
         """M0's p(positive) of [-1, 1] images (`ctx.method_classifier("-11")`, threshold at 0.5)."""
@@ -167,7 +178,14 @@ class LitCOIN(pl.LightningModule):
             self._sample_columns = len(images)
 
     def on_validation_epoch_end(self):
-        if self._val_samples is None or self.trainer.sanity_checking:
+        if self.trainer.sanity_checking:
+            return
+        if self.trainer.state.fn == "fit" and self._epoch_started is not None:
+            metrics = self.trainer.callback_metrics
+            values = ", ".join(f"{k} {float(metrics[f'val/{k}']):.4g}" for k in EPOCH_METRICS if f"val/{k}" in metrics)
+            log.info(f"epoch {self.current_epoch + 1} of {self.trainer.max_epochs} done in "
+                     f"{minutes(self._epoch_started)}: {values}")
+        if self._val_samples is None:
             return
         from torchvision.utils import save_image
 
@@ -229,6 +247,11 @@ def train(args) -> Path:
     if (out / MODEL_FILE).exists() and not args.overwrite:
         raise FileExistsError(f"{out / MODEL_FILE} exists; pass --overwrite to replace it")
     last_ckpt = out / "lightning" / "last.ckpt"
+    setup_logging(out / "train.log")
+    started = time.perf_counter()
+    resuming = args.resume and last_ckpt.exists()
+    log.info(f"{ctx.name}/{ctx.variant}: COIN training" + (f", resumed from {last_ckpt}" if resuming else ""))
+    log.info(f"settings: {vars(args)}")
     pl.seed_everything(args.seed, workers=True)
 
     cache = ctx.cache()
@@ -245,13 +268,21 @@ def train(args) -> Path:
                   sample_dir=str(out / "samples"))
 
     precision = trainer_precision(args.precision, args.accelerator, prefer_bf16=True)
+    log.info(f"cache {cache.path} ({'class-balanced' if args.balanced else 'natural balance'}), precision {precision}, "
+             f"explainer {sum(p.numel() for p in lit.explainer.parameters()) / 1e6:.1f} M and discriminator "
+             f"{sum(p.numel() for p in lit.discriminator.parameters()) / 1e6:.1f} M parameters")
     trainer = pl.Trainer(
         max_epochs=args.epochs, accelerator=args.accelerator, precision=precision,
-        callbacks=[ModelCheckpoint(dirpath=out / "lightning", save_last=True, save_top_k=0,
+        callbacks=[ModelCheckpoint(dirpath=out / "lightning", filename="epoch{epoch:03d}", 
+                                   auto_insert_metric_name=False,
+                                   save_last=True, save_top_k=-1,
+                                   every_n_epochs=1, 
                                    enable_version_counter=False)],
         logger=CSVLogger(save_dir=str(out), name="logs", version=""),
         limit_train_batches=args.limit_train_batches, limit_val_batches=args.limit_val_batches)
-    trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if args.resume and last_ckpt.exists() else None)
+    trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if resuming else None)
+    log.info(f"trained {trainer.current_epoch} epochs ({trainer.num_training_batches} batches each) "
+             f"in {minutes(started)}")
 
     val = {k: float(v) for k, v in trainer.validate(lit, datamodule=dm, verbose=False)[0].items()}
     lit.explainer.cpu().eval()
@@ -261,8 +292,8 @@ def train(args) -> Path:
         "crop": cache.manifest.crop, "training": training, "precision": precision,
         "epochs_run": int(trainer.current_epoch), "val": {k: v for k, v in val.items() if not math.isnan(v)},
         "n_params": sum(p.numel() for p in lit.explainer.parameters())})
-    print(f"[coin] {ctx.name}/{ctx.variant}: " + ", ".join(f"{k} {v:.4g}" for k, v in sorted(val.items())))
-    print(f"[coin] saved to {out}")
+    log.info("final validation: " + ", ".join(f"{k} {v:.4g}" for k, v in sorted(val.items())))
+    log.info(f"done in {minutes(started)}, saved to {out}")
     return out
 
 
