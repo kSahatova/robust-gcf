@@ -27,7 +27,7 @@ from robust_gcf.core.task import load_task
 
 TASKS = ["celeba_smiling", "celeba_young", "chestmnist_effusion"]
 TASK_NAMES = {"celeba_smiling": "Smiling", "celeba_young": "Young", "chestmnist_effusion": "Effusion"}
-METHOD_NAMES = {"hvae": "HVAE", "revise": "REVISE", "gcd": "GCD", "dime": "DiME"}
+METHOD_NAMES = {"hvae": "HVAE", "revise": "REVISE", "gcd": "GCD", "dime": "DiME", "coin": "COIN"}
 CHANGE_NAMES = {"seed": "Seed", "subsample0.8": r"Subsample 80\%", "weight_noise": "Weight noise"}
 
 

@@ -8,3 +8,4 @@ venv-*/
 /outputs/
 /build/
 .claude/
+gcd_check_render_steps.py
