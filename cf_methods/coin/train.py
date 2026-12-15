@@ -62,9 +62,11 @@ from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task
 from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
-from robust_gcf.training.utils import trainer_precision
+from robust_gcf.training.utils import check_resume_settings, trainer_precision
 
 log = logging.getLogger(__name__)
+# settings that may change when resuming: the run's length and where and how it runs
+RESUMABLE = ("epochs", "resume", "overwrite", "num_workers", "accelerator", "outputs_root", "data_root", "out_dir")
 EPOCH_METRICS = ("cf_success", "cf_l1", "identity_l1", "g_loss", "d_loss")  # logged after each epoch
 
 
@@ -236,19 +238,22 @@ def parse_args(argv=None):
     ap.add_argument("--resume", action="store_true", help="continue from lightning/last.ckpt")
     ap.add_argument("--overwrite", action="store_true")
     ap.add_argument("--outputs-root", default="outputs")
+    ap.add_argument("--out-dir", default=None,
+                    help="folder for this run (default outputs/coin/{task}/{variant}); e.g. for sweeps")
     ap.add_argument("--data-root", default=None)
     return ap.parse_args(argv)
 
 
 def train(args) -> Path:
     ctx = load_task(args.task, args.outputs_root, args.data_root, variant=args.variant)
-    out = coin_dir(ctx)
+    out = Path(args.out_dir) if args.out_dir else coin_dir(ctx)
     if (out / MODEL_FILE).exists() and not args.overwrite:
         raise FileExistsError(f"{out / MODEL_FILE} exists; pass --overwrite to replace it")
     last_ckpt = out / "lightning" / "last.ckpt"
     setup_logging(out / "train.log")
     started = time.perf_counter()
     resuming = args.resume and last_ckpt.exists()
+    check_resume_settings(out, vars(args), resuming, ignore=RESUMABLE)
     log.info(f"{ctx.name}/{ctx.variant}: COIN training" + (f", resumed from {last_ckpt}" if resuming else ""))
     log.info(f"settings: {vars(args)}")
     pl.seed_everything(args.seed, workers=True)

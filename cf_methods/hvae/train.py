@@ -47,11 +47,13 @@ from cf_methods.hvae.vaex.data.structures import Inputs
 from robust_gcf.core.task import load_task
 from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
-from robust_gcf.training.utils import trainer_precision
+from robust_gcf.training.utils import check_resume_settings, trainer_precision
 
 # upstream: gamma ** 4 = 0.1285, the learning rate after the last milestone
 LR_GAMMA, LR_MILESTONES = 0.5987369392383789, (10, 20, 30, 40)
 VAL_RELAXATIONS = (1.0, 0.8, 0.6, 0.4)  # upstream reports 1.0 down to 0.2
+# settings that may change when resuming: the run's length and where and how it runs
+RESUMABLE = ("epochs", "resume", "overwrite", "num_workers", "accelerator", "outputs_root", "data_root")
 
 
 class LitHVAE(pl.LightningModule):
@@ -175,6 +177,7 @@ def train(args) -> Path:
         raise FileExistsError(f"{out / MODEL_FILE} exists; pass --overwrite to replace it")
     last_ckpt = out / "lightning" / "last.ckpt"
     resuming = args.resume and last_ckpt.exists()
+    check_resume_settings(out, vars(args), resuming, ignore=RESUMABLE)
     pl.seed_everything(args.seed, workers=True)
 
     cache = ctx.cache()

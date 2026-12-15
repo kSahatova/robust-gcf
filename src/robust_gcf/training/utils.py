@@ -2,10 +2,17 @@
 
   choose_threshold    decision threshold on the validation set (numpy only); positive iff p >= t
   trainer_precision   Lightning precision string from the `train.precision` setting
+  check_resume_settings   refuse to resume a run with other settings than it was started with
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Iterable
+
 import numpy as np
+
+SETTINGS_FILE = "run_settings.json"
 
 METHODS = ("fixed", "youden", "f1")
 
@@ -48,3 +55,38 @@ def trainer_precision(precision: str, accelerator: str = "auto", prefer_bf16: bo
     if torch.cuda.is_available() and accelerator in ("auto", "gpu", "cuda"):
         return "bf16-mixed" if prefer_bf16 and torch.cuda.is_bf16_supported() else "16-mixed"
     return "32-true"
+
+
+def flatten(settings: dict, prefix: str = "") -> dict:
+    """{"train": {"lr": 1}} -> {"train.lr": 1}."""
+    flat = {}
+    for key, value in settings.items():
+        if isinstance(value, dict):
+            flat.update(flatten(value, f"{prefix}{key}."))
+        else:
+            flat[f"{prefix}{key}"] = value
+    return flat
+
+
+def check_resume_settings(out: Path, settings: dict, resuming: bool, ignore: Iterable[str] = ()) -> None:
+    """Save a run's settings in `out`/run_settings.json; when resuming, first check they are unchanged.
+
+    A resumed run that trains with other data or losses than before (say, without class balancing)
+    is a different experiment mixed into one model. `ignore` names settings that may change on resume,
+    such as the number of epochs or workers; a name also covers the settings nested under it ("paths").
+    To resume with other settings on purpose, delete run_settings.json.
+    """
+    path = Path(out) / SETTINGS_FILE
+    current = json.loads(json.dumps(flatten(settings), default=str))  # as they read back from the file
+    if resuming and path.is_file():
+        before = json.loads(path.read_text(encoding="utf-8"))
+        ignored = tuple(ignore)
+        changed = sorted(key for key in set(before) | set(current)
+                         if not any(key == name or key.startswith(name + ".") for name in ignored)
+                         and before.get(key) != current.get(key))
+        if changed:
+            lines = "\n".join(f"  {key}: {before.get(key)!r} -> {current.get(key)!r}" for key in changed)
+            raise ValueError(f"cannot resume {out} with other settings than it was started with:\n{lines}\n"
+                             f"use the earlier settings, or delete {path} to resume with these on purpose")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(current, indent=2, sort_keys=True), encoding="utf-8")

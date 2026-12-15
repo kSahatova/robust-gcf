@@ -41,9 +41,13 @@ from robust_gcf.data.datasets import load_dataset
 from robust_gcf.training.lit_datamodule import ImageDataModule
 from robust_gcf.models.autoencoder import MODEL_FILE, Autoencoder, load_torch_vae_weights, save_autoencoder
 from robust_gcf.training.lit_autoencoder import LitAutoencoder
-from robust_gcf.training.utils import trainer_precision
+from robust_gcf.training.utils import check_resume_settings, trainer_precision
 
 LOSS_KEYS = ("kl_weight", "lr", "weight_decay")
+
+# settings that may change when resuming: the run's length and where and how it runs
+RESUMABLE = ("epochs", "train.max_epochs", "train.max_steps", "train.resume", "train.overwrite", "train.num_workers",
+             "train.accelerator", "train.devices", "paths", "dataset.raw_root", "dataset.download")
 
 
 def train(cfg: DictConfig) -> Path:
@@ -56,6 +60,7 @@ def train(cfg: DictConfig) -> Path:
     if (out / MODEL_FILE).exists() and not cfg.train.overwrite:
         raise FileExistsError(f"{out / MODEL_FILE} exists; pass train.overwrite=true to replace it")
     out.mkdir(parents=True, exist_ok=True)
+    check_resume_settings(out, OmegaConf.to_container(cfg, resolve=True), resume, ignore=RESUMABLE)
     (out / "config.yaml").write_text(OmegaConf.to_yaml(cfg, resolve=True), encoding="utf-8")
 
     pl.seed_everything(int(cfg.seed), workers=True)
