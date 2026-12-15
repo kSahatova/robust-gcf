@@ -22,7 +22,7 @@ Output: outputs/hvae/{target}/{variant}/
     model.pt, config.json   the VAEX (load with cf_methods.hvae.model.load_hvae)
     samples/epochNNN.png    validation inputs, reconstructions, then CFs per relaxation (rows)
     lightning/last.ckpt     Lightning checkpoint (continue with --resume)
-    logs/metrics.csv        CSVLogger
+    logs/metrics.csv        CSVLogger (--resume appends to it, from the checkpoint's epoch on)
 """
 from __future__ import annotations
 
@@ -36,17 +36,16 @@ import torch
 try:
     import lightning.pytorch as pl
     from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
 except ImportError:  # pragma: no cover
     import pytorch_lightning as pl
     from pytorch_lightning.callbacks import ModelCheckpoint
-    from pytorch_lightning.loggers import CSVLogger
 
 from cf_methods.hvae.losses import GaussianNLL, free_bits_kld
 from cf_methods.hvae.model import (MODEL_FILE, TARGET_CLASS, build_vaex, classifier_log_probs, from_vaex, hvae_dir,
                                    save_hvae, to_vaex)
 from cf_methods.hvae.vaex.data.structures import Inputs
 from robust_gcf.core.task import load_task
+from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
 from robust_gcf.training.utils import trainer_precision
 
@@ -175,6 +174,7 @@ def train(args) -> Path:
     if (out / MODEL_FILE).exists() and not args.overwrite:
         raise FileExistsError(f"{out / MODEL_FILE} exists; pass --overwrite to replace it")
     last_ckpt = out / "lightning" / "last.ckpt"
+    resuming = args.resume and last_ckpt.exists()
     pl.seed_everything(args.seed, workers=True)
 
     cache = ctx.cache()
@@ -197,9 +197,9 @@ def train(args) -> Path:
         callbacks=[ModelCheckpoint(dirpath=out / "lightning", save_last=True, 
                                    save_top_k=2, monitor='val/loss', 
                                    every_n_epochs=5, enable_version_counter=False)],
-        logger=CSVLogger(save_dir=str(out), name="logs", version=""),
+        logger=csv_logger(out, resume_from=last_ckpt if resuming else None),
         limit_train_batches=args.limit_train_batches, limit_val_batches=args.limit_val_batches)
-    trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if args.resume and last_ckpt.exists() else None)
+    trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if resuming else None)
 
     val = {k: float(v) for k, v in trainer.validate(lit, datamodule=dm, verbose=False)[0].items()}
     lit.vaex.cpu().eval()

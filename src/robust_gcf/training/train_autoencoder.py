@@ -14,7 +14,7 @@ Steps:
        config.yaml           fully resolved config of this run
        samples/epochNNN.png  validation inputs (top) and reconstructions (bottom)
        lightning/last.ckpt   Lightning checkpoint (resume with train.resume=true)
-       logs/metrics.csv      per-step / per-epoch logs (CSVLogger)
+       logs/metrics.csv      per-step / per-epoch logs (CSVLogger, continued on resume)
 
 Entry point: scripts/train_autoencoder.py
 """
@@ -30,14 +30,13 @@ from omegaconf import DictConfig, OmegaConf
 try:
     import lightning.pytorch as pl
     from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
 except ImportError:  # pragma: no cover
     import pytorch_lightning as pl
     from pytorch_lightning.callbacks import ModelCheckpoint
-    from pytorch_lightning.loggers import CSVLogger
 
 from robust_gcf.core.paths import autoencoder_dir
 from robust_gcf.core.schemas import AutoencoderMeta
+from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.data.datasets import load_dataset
 from robust_gcf.training.lit_datamodule import ImageDataModule
 from robust_gcf.models.autoencoder import MODEL_FILE, Autoencoder, load_torch_vae_weights, save_autoencoder
@@ -93,7 +92,7 @@ def train(cfg: DictConfig) -> Path:
         precision=precision,
         deterministic=t.deterministic, 
         callbacks=[ckpt],
-        logger=CSVLogger(save_dir=str(out), name="logs", version=""),
+        logger=csv_logger(out, resume_from=last_ckpt if resume else None),
         limit_train_batches=t.limit_train_batches, 
         limit_val_batches=t.limit_val_batches,
         log_every_n_steps=int(t.log_every_n_steps))

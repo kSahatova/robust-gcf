@@ -34,7 +34,7 @@ Output: outputs/coin/{target}/{variant}/
     model.pt, config.json   the explainer (load with cf_methods.coin.model.load_coin)
     samples/epochNNN.png    validation inputs, CFs, |x - x_cf| (rows)
     lightning/last.ckpt     Lightning checkpoint, discriminator included (continue with --resume)
-    logs/metrics.csv        CSVLogger
+    logs/metrics.csv        CSVLogger (--resume appends to it, from the checkpoint's epoch on)
     train.log               the stages of every run (appended): settings, per-epoch metrics, timings
 """
 from __future__ import annotations
@@ -52,16 +52,15 @@ import torch.nn.functional as F
 try:
     import lightning.pytorch as pl
     from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
 except ImportError:  # pragma: no cover
     import pytorch_lightning as pl
     from pytorch_lightning.callbacks import ModelCheckpoint
-    from pytorch_lightning.loggers import CSVLogger
 
 from cf_methods.coin.model import (IDENTITY, INPAINT, MODEL_FILE, build_discriminator, build_explainer, coin_dir,
                                    condition_of, save_coin)
 from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task
+from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
 from robust_gcf.training.utils import trainer_precision
 
@@ -278,7 +277,7 @@ def train(args) -> Path:
                                    save_last=True, save_top_k=-1,
                                    every_n_epochs=1, 
                                    enable_version_counter=False)],
-        logger=CSVLogger(save_dir=str(out), name="logs", version=""),
+        logger=csv_logger(out, resume_from=last_ckpt if resuming else None),
         limit_train_batches=args.limit_train_batches, limit_val_batches=args.limit_val_batches)
     trainer.fit(lit, datamodule=dm, ckpt_path=str(last_ckpt) if resuming else None)
     log.info(f"trained {trainer.current_epoch} epochs ({trainer.num_training_batches} batches each) "

@@ -27,13 +27,12 @@ from omegaconf import DictConfig, OmegaConf
 try:
     import lightning.pytorch as pl
     from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
 except ImportError:  # pragma: no cover
     import pytorch_lightning as pl
     from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
-    from pytorch_lightning.loggers import CSVLogger
 
 from robust_gcf.core.paths import classifier_dir
+from robust_gcf.training.csv_logger import csv_logger
 from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule
 from robust_gcf.data.datasets import load_dataset
@@ -119,7 +118,7 @@ def train(cfg: DictConfig) -> Path:
         max_epochs=int(cfg.train.max_epochs), accelerator=cfg.train.accelerator,
         devices=cfg.train.devices, precision=precision, deterministic=cfg.train.deterministic,
         gradient_clip_val=cfg.train.gradient_clip_val, callbacks=[ckpt, stop],
-        logger=CSVLogger(save_dir=str(out), name="logs", version=""),
+        logger=csv_logger(out),
         limit_train_batches=cfg.train.limit_train_batches,
         limit_val_batches=cfg.train.limit_val_batches,
         limit_test_batches=cfg.train.limit_test_batches,
