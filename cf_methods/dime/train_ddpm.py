@@ -3,15 +3,20 @@
     python -m cf_methods.dime.train_ddpm --task chestmnist_effusion
     python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 200000 --resume
 
-The DDPM is unconditional and shared by every target of the dataset; --task only picks the cache.
+The DDPM is unconditional and shared by every target of the dataset; --task picks the cache and,
+with --balanced, the label to balance.
 
 Model: DiME's CelebA architecture (`MODEL_FLAGS` in ddpm.py: 128 px, 128 channels, attention at
 32, 16 and 8 px, 500 linear-schedule steps, learned variances) with as many input channels as the
 cache (1 for ChestMNIST). Training follows guided-diffusion's `image_train.py`, which DiME used:
 uniform timesteps, its hybrid loss (noise MSE + variational bound, from `training_losses`), AdamW
-with lr 1e-4 and no weight decay, an EMA of the weights with rate 0.9999. Every train image of the
-cache in its natural class balance, no augmentation (as for the other generators we train; a flip
-would mirror the chest anatomy).
+with lr 1e-4 and no weight decay, an EMA of the weights with rate 0.9999. No augmentation (a flip
+would mirror the chest anatomy). Data, as for COIN:
+    default      every train image of the cache, in its natural class balance;
+    --balanced   the task's labelled train images, drawn class-balanced by its label (seeded weighted
+                 sampler, with replacement), so the DDPM sees as many positives (e.g. effusions,
+                 17.9% of the labelled ChestMNIST train images) as negatives. The DDPM then depends
+                 on the task: run_settings.json records which.
 
 Output: outputs/dime/{dataset}/
     checkpoint.pt         model, EMA, optimizer and step (continue with --resume)
@@ -32,17 +37,19 @@ from itertools import count
 from pathlib import Path
 
 import torch
+from tqdm.auto import tqdm
+from tqdm.contrib.logging import logging_redirect_tqdm
 
 from cf_methods.dime.ddpm import DDPM_WEIGHTS, MODEL_FLAGS, build_ddpm
 from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task, pick_device
-from robust_gcf.training.lit_datamodule import ImageDataModule
+from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
 from robust_gcf.training.utils import check_resume_settings
 
 log = logging.getLogger(__name__)
 # settings that may change when resuming: the run's length and where and how it runs
 RESUMABLE = ("max_steps", "resume", "overwrite", "num_workers", "device", "outputs_root", "out_dir", "data_root",
-             "log_every", "save_every", "sample_every", "n_samples", "sample_steps")
+             "log_every", "save_every", "sample_every", "n_samples", "sample_steps", "no_progress")
 
 
 def training_step(model, diffusion, x: torch.Tensor, precision: torch.dtype | None = None) -> dict:
@@ -115,18 +122,29 @@ def train(args) -> Path:
         step = state["step"]
     precision = torch.bfloat16 if args.bf16 and device.type == "cuda" else None
 
-    data = ImageDataModule(cache.path, batch_size=args.batch_size, num_workers=args.num_workers, augment=False,
+    loader_settings = dict(batch_size=args.batch_size, num_workers=args.num_workers, augment=False,
                            pin_memory=device.type == "cuda")
+    if args.balanced:
+        data = BinaryTargetDataModule(cache.path, ctx.target, balance="sampler", sampler_seed=args.seed,
+                                      **loader_settings)
+        n_neg, n_pos = data.train_counts()
+        log.info(f"class-balanced by {ctx.name}: {n_pos} positive and {n_neg} negative labelled train images")
+    else:
+        data = ImageDataModule(cache.path, **loader_settings)
     data.setup()
     loader = data.train_dataloader()
-    log.info(f"cache {cache.path}: {len(data.datasets['train'])} train images, {n_channels} channel(s); "
+    log.info(f"cache {cache.path}: {len(data.datasets['train'])} train images "
+             f"({'class-balanced' if args.balanced else 'natural balance'}), {n_channels} channel(s); "
              f"UNet {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; device {device}, "
              f"{'bf16 autocast' if precision else 'fp32'}; step {step} of {args.max_steps}")
 
     metrics_file = out / "metrics.csv"
     new_file = not (resuming and metrics_file.exists())  # a restarted run starts a new file
     window, window_started = [], time.perf_counter()
-    with metrics_file.open("w" if new_file else "a", newline="") as f:
+    # logging_redirect_tqdm: log lines print above the bar instead of breaking it
+    with metrics_file.open("w" if new_file else "a", newline="") as f, logging_redirect_tqdm(), \
+            tqdm(total=args.max_steps, initial=step, unit="step", desc="DDPM", dynamic_ncols=True,
+                 disable=args.no_progress) as bar:
         writer = csv.writer(f)
         if new_file:
             writer.writerow(["step", "loss", "mse", "vb"])
@@ -140,6 +158,8 @@ def train(args) -> Path:
             update_ema(ema, model, args.ema_rate)
             step += 1
             window.append({k: v.item() for k, v in losses.items()})
+            bar.update()
+            bar.set_postfix(loss=f"{window[-1]['loss']:.4f}", refresh=False)
 
             if step % args.log_every == 0:
                 mean = {k: sum(w[k] for w in window) / len(window) for k in window[0]}
@@ -168,11 +188,14 @@ def parse_args(argv=None):
     ap.add_argument("--lr", type=float, default=1e-4, help="guided-diffusion's default")
     ap.add_argument("--ema-rate", type=float, default=0.9999, help="guided-diffusion's default")
     ap.add_argument("--bf16", action="store_true", help="bf16 autocast on CUDA (guided-diffusion: fp16)")
+    ap.add_argument("--balanced", action="store_true",
+                    help="draw the task's labelled train images class-balanced (default: natural distribution)")
     ap.add_argument("--log-every", type=int, default=500)
     ap.add_argument("--save-every", type=int, default=5_000)
     ap.add_argument("--sample-every", type=int, default=10_000, help="0: no samples")
     ap.add_argument("--n-samples", type=int, default=16)
     ap.add_argument("--sample-steps", type=int, default=100, help="respaced DDPM steps of the samples")
+    ap.add_argument("--no-progress", action="store_true", help="no progress bar (e.g. output to a file)")
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default=None)

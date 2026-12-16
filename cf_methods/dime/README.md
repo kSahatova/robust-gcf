@@ -40,11 +40,13 @@ DiME releases no ChestMNIST model, so `train_ddpm.py` (ours) trains one. It uses
 - DiME's architecture with as many input channels as the cache (1 for ChestMNIST), so
   `build_ddpm(3)` loads `ddpm-celeba.pt` strictly;
 - guided-diffusion's training recipe: uniform timesteps, the hybrid loss, AdamW lr 1e-4 and EMA 0.9999;
-- every train image of the task's cache, with no augmentation.
+- every train image of the task's cache, with no augmentation; or, with `--balanced`, the task's
+  labelled train images drawn class-balanced by its label (as COIN's `--balanced`). Effusion is 17.9%
+  of the 51,666 labelled ChestMNIST train images; the natural setting uses all 78,468 cache train images.
 
 ```
-python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 100000 --bf16
-python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 200000 --bf16 --resume
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 100000 --bf16 --balanced
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 200000 --bf16 --balanced --resume
 ```
 
 Run files are written to `outputs/dime/chestmnist/`:

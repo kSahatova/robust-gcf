@@ -134,3 +134,43 @@ def test_ddpm_with_three_channels_matches_dimes_model():
     theirs = create_model(**{k: TINY[k] for k in keys})
     ours.load_state_dict(theirs.state_dict())  # strict: raises on any difference
     assert input_channels(theirs.state_dict()) == 3
+
+
+@pytest.mark.parametrize("balanced", [False, True])
+def test_train_ddpm_runs_natural_and_balanced(celeba_root, tmp_path, monkeypatch, balanced):
+    """A few steps of train_ddpm.train on a tiny 64 px task; --balanced loads the task's labelled
+    images through a class-balanced sampler, and a resume cannot switch it."""
+    from cf_methods.dime import ddpm, train_ddpm
+    from robust_gcf.core.paths import cache_dir, classifier_dir
+    from robust_gcf.core.schemas import ClassifierMeta, PreprocessSpec, TargetSpec
+    from robust_gcf.data.datasets import build_cache
+    from robust_gcf.data.raw import get_reader
+    from robust_gcf.models import build_classifier, save_classifier
+
+    data_root, outputs_root = tmp_path / "data", tmp_path / "outputs"
+    build_cache(get_reader("celeba", celeba_root), cache_dir(data_root, "celeba", 64, "center"), 64, "center",
+                num_workers=0)
+    target = TargetSpec(name="celeba_smiling", dataset="celeba", column="Smiling",
+                        positive_name="Smiling", negative_name="Not smiling")
+    preprocess = PreprocessSpec.default_for(3)
+    save_classifier(build_classifier("densenet121", preprocess, pretrained=False, threshold=0.5),
+                    ClassifierMeta(target=target, preprocess=preprocess, threshold=0.5, cache_resolution=64),
+                    classifier_dir(outputs_root, "celeba", target.name, "m0"))
+    tiny = dict(TINY, image_size=64, channel_mult="1,2")
+    monkeypatch.setattr(ddpm, "MODEL_FLAGS", tiny)
+    monkeypatch.setattr(train_ddpm, "MODEL_FLAGS", tiny)
+    samplers = []
+    original = train_ddpm.batches
+    monkeypatch.setattr(train_ddpm, "batches", lambda loader: samplers.append(type(loader.sampler).__name__)
+                        or original(loader))
+
+    args = ["--task", target.name, "--outputs-root", str(outputs_root), "--data-root", str(data_root),
+            "--batch-size", "2", "--num-workers", "0", "--device", "cpu", "--log-every", "1",
+            "--sample-every", "0"] + (["--balanced"] if balanced else [])
+    final = train_ddpm.main([*args, "--max-steps", "2"])
+    assert final.exists() and samplers == ["WeightedRandomSampler" if balanced else "RandomSampler"]
+    train_log = (final.parent / "celeba" / "train.log").read_text(encoding="utf-8")
+    assert ("class-balanced by celeba_smiling" in train_log) == balanced
+    switched = [a for a in args if a != "--balanced"] + ([] if balanced else ["--balanced"])
+    with pytest.raises(ValueError, match="balanced"):
+        train_ddpm.main([*switched, "--max-steps", "3", "--resume"])
