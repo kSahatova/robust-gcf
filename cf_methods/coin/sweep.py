@@ -73,7 +73,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--min-success", type=float, default=0.99)
-    parser.add_argument("--sweep-root", default="outputs/coin_sweep")
+    parser.add_argument("--sweep-root", default="outputs/sweep/coin")
     parser.add_argument("--summary-only", action="store_true", help="only compare the runs that exist")
     args, train_args = parser.parse_known_args()
 

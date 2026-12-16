@@ -21,9 +21,10 @@ def load_metrics(run_dir):
     df = pd.read_csv(Path(run_dir) / "logs" / "metrics.csv")
     val = df.dropna(subset=["val/g_loss"])
     train = df.dropna(subset=["train/g_loss"])
-    # Validation runs once at the end of each epoch, so its step gives the epoch length.
-    steps_per_epoch = val["step"].iloc[0] + 1
-    train = train.assign(x=(train["step"] + 1) / steps_per_epoch)
+    # Place train rows by their epoch, not their step: a resumed run logs steps from a different count.
+    rows_per_epoch = train.groupby("epoch").size().median()
+    position_in_epoch = train.groupby("epoch").cumcount() + 1
+    train = train.assign(x=train["epoch"] + position_in_epoch / rows_per_epoch)
     val = val.assign(x=val["epoch"] + 1)
     return train, val
 
