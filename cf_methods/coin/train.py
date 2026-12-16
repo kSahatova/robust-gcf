@@ -17,7 +17,9 @@ c = 1 where p >= 0.5 (inpaint), else 0 (identity):
     discriminator loss (every batch):
         (BCE(D(x, c), real) + BCE(D(x_cf, 0), fake)) / 2
 
-Adam (lr 2e-4, betas (0, 0.999)) for both, no augmentation, every train image of the task's cache
+Adam (lr 2e-4, betas (0, 0.999)) for both; upstream keeps the lr constant, --lr-decay g gives
+lr * g^epoch instead (set at the start of each epoch from the current settings, so a resumed run
+gets the lr of its epoch, and --lr and --lr-decay may change on resume). No augmentation, every train image of the task's cache
 in its natural class balance (labels are not used; M0's predictions are). With --balanced, the
 task's labelled train images are drawn class-balanced instead (seeded, with replacement, as for
 the classifiers): an option for imbalanced tasks such as chestmnist_effusion, where few images
@@ -66,7 +68,8 @@ from robust_gcf.training.utils import check_resume_settings, trainer_precision
 
 log = logging.getLogger(__name__)
 # settings that may change when resuming: the run's length and where and how it runs
-RESUMABLE = ("epochs", "resume", "overwrite", "num_workers", "accelerator", "outputs_root", "data_root", "out_dir")
+RESUMABLE = ("epochs", "resume", "overwrite", "num_workers", "accelerator", "outputs_root", "data_root", "out_dir",
+             "lr", "lr_decay")  # the lr is set per epoch from these, never restored from the checkpoint
 EPOCH_METRICS = ("cf_success", "cf_l1", "identity_l1", "g_loss", "d_loss")  # logged after each epoch
 
 
@@ -89,7 +92,8 @@ def real_or_fake(logits: torch.Tensor, real: bool) -> torch.Tensor:
 
 
 class LitCOIN(pl.LightningModule):
-    def __init__(self, explainer, discriminator, classifier, lr: float = 2e-4, betas=(0.0, 0.999),
+    def __init__(self, explainer, discriminator, classifier, lr: float = 2e-4, lr_decay: float = 1.0,
+                 betas=(0.0, 0.999),
                  lambda_adv: float = 1.0, lambda_kl: float = 5.0, lambda_rec: float = 1.0, lambda_tv: float = 0.05,
                  gen_update_freq: int = 5, sample_dir=None, n_samples: int = 8):
         super().__init__()
@@ -108,8 +112,18 @@ class LitCOIN(pl.LightningModule):
         self.classifier.eval()  # frozen M0, BatchNorm statistics included
         return self
 
+    def epoch_lr(self, epoch: int) -> float:
+        """Learning rate of both optimizers in `epoch` (0-based)."""
+        return self.hparams.lr * self.hparams.lr_decay ** epoch
+
     def on_train_epoch_start(self):
         self._epoch_started = time.perf_counter()
+        # Overrides the lr a resumed checkpoint restores with its optimizer state.
+        lr = self.epoch_lr(self.current_epoch)
+        for optimizer in self.optimizers():
+            for group in optimizer.param_groups:
+                group["lr"] = lr
+        self.log("train/lr", lr, on_step=False, on_epoch=True)
 
     def p_positive(self, x: torch.Tensor) -> torch.Tensor:
         """M0's p(positive) of [-1, 1] images (`ctx.method_classifier("-11")`, threshold at 0.5)."""
@@ -185,7 +199,7 @@ class LitCOIN(pl.LightningModule):
             metrics = self.trainer.callback_metrics
             values = ", ".join(f"{k} {float(metrics[f'val/{k}']):.4g}" for k in EPOCH_METRICS if f"val/{k}" in metrics)
             log.info(f"epoch {self.current_epoch + 1} of {self.trainer.max_epochs} done in "
-                     f"{minutes(self._epoch_started)}: {values}")
+                     f"{minutes(self._epoch_started)} at lr {self.epoch_lr(self.current_epoch):.3g}: {values}")
         if self._val_samples is None:
             return
         from torchvision.utils import save_image
@@ -221,7 +235,9 @@ def parse_args(argv=None):
                     help="network settings as KEY=VALUE (see cf_methods.coin.model.DEFAULT_SETTINGS)")
     ap.add_argument("--epochs", type=int, default=20)
     ap.add_argument("--batch-size", type=int, default=16)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr", type=float, default=2e-4, help="lr of epoch 1 (may change on resume)")
+    ap.add_argument("--lr-decay", type=float, default=1.0,
+                    help="factor per epoch: lr * decay^epoch (1.0, upstream: constant; may change on resume)")
     ap.add_argument("--lambda-adv", type=float, default=1.0)
     ap.add_argument("--lambda-kl", type=float, default=5.0)
     ap.add_argument("--lambda-rec", type=float, default=1.0)
@@ -267,7 +283,7 @@ def train(args) -> Path:
         dm = ImageDataModule(cache.path, **loader)
     n_channels, settings = int(cache.manifest.channels), dict(args.model)
     lit = LitCOIN(build_explainer(n_channels, **settings), build_discriminator(n_channels, **settings),
-                  ctx.method_classifier("-11"), lr=args.lr, lambda_adv=args.lambda_adv, lambda_kl=args.lambda_kl,
+                  ctx.method_classifier("-11"), lr=args.lr, lr_decay=args.lr_decay, lambda_adv=args.lambda_adv, lambda_kl=args.lambda_kl,
                   lambda_rec=args.lambda_rec, lambda_tv=args.lambda_tv, gen_update_freq=args.gen_update_freq,
                   sample_dir=str(out / "samples"))
 

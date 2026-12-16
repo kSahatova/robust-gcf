@@ -122,3 +122,18 @@ def test_balanced_training_draws_both_classes_equally(ctx, monkeypatch):
                            "--num-workers", "0", "--accelerator", "cpu", "--balanced", "--model", *TINY_ARGS])
     config = json.loads((out / "config.json").read_text())
     assert seen["sampler"] == "WeightedRandomSampler" and config["training"]["balanced"] is True
+
+
+def test_lr_follows_the_epoch_and_the_current_settings_after_resume(ctx):
+    """lr * decay^epoch at every epoch; a resume with another --lr uses it, not the checkpoint's."""
+    args = ["--task", ctx.name, "--outputs-root", str(ctx.outputs_root), "--data-root", str(ctx.data_root),
+            "--batch-size", "4", "--num-workers", "0", "--accelerator", "cpu", "--model", *TINY_ARGS]
+    out = coin_train.main([*args, "--epochs", "2", "--lr", "1e-3", "--lr-decay", "0.5"])
+    coin_train.main([*args, "--epochs", "3", "--lr", "4e-4", "--lr-decay", "0.5", "--resume", "--overwrite"])
+    train_log = (out / "train.log").read_text(encoding="utf-8")
+    assert "epoch 1 of 2 done" in train_log and "at lr 0.001:" in train_log
+    assert "epoch 2 of 2 done" in train_log and "at lr 0.0005:" in train_log
+    assert "epoch 3 of 3 done" in train_log and "at lr 0.0001:" in train_log  # 4e-4 * 0.5^2
+    ckpt = torch.load(out / "lightning" / "last.ckpt", map_location="cpu", weights_only=False)
+    assert all(group["lr"] == pytest.approx(1e-4) for state in ckpt["optimizer_states"]
+               for group in state["param_groups"])
