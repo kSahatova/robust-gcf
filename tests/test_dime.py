@@ -25,17 +25,17 @@ class Brightness(nn.Module):
         return (40 * (x.mean((1, 2, 3)) - self.threshold)).view(-1, 1)
 
 
-def tiny_dime(monkeypatch, classifier=None, **settings):
+def tiny_dime(monkeypatch, classifier=None, n_channels=3, **settings):
     monkeypatch.setattr(dime, "MODEL_FLAGS", TINY)
     torch.manual_seed(0)
     method = DiME(**{"start_step": 3, "timestep_respacing": 10, "perceptual_weight": 0.0, **settings})
-    state = method.create_model()[0].state_dict()
+    state = method.create_model(n_channels)[0].state_dict()
     method.load_models(state, classifier or Brightness(), "cpu")
     return method
 
 
-def bright_images(n=2):
-    return torch.full((n, 3, 32, 32), 0.3) + 0.05 * torch.rand(n, 3, 32, 32)
+def bright_images(n=2, n_channels=3):
+    return torch.full((n, n_channels, 32, 32), 0.3) + 0.05 * torch.rand(n, n_channels, 32, 32)
 
 
 def test_counterfactuals_have_the_input_shape_and_range(monkeypatch):
@@ -72,8 +72,65 @@ def test_settings_are_checked_and_found_by_name():
         DiME(classifier_scales=[])
 
 
-def test_setup_needs_celeba_and_the_checkpoint(tmp_path):
+def test_setup_needs_a_known_dataset_and_its_checkpoint(tmp_path):
+    def ctx(dataset):
+        return SimpleNamespace(dataset=dataset, name=f"{dataset}_task", outputs_root=tmp_path)
     with pytest.raises(NotImplementedError):
-        DiME().setup(SimpleNamespace(dataset="chestmnist", data_root=tmp_path), Brightness(), "cpu")
-    with pytest.raises(FileNotFoundError, match="ddpm-celeba.pt"):
-        DiME().setup(SimpleNamespace(dataset="celeba", data_root=tmp_path), Brightness(), "cpu")
+        DiME().setup(ctx("mnist"), Brightness(), "cpu")
+    with pytest.raises(FileNotFoundError, match="ddpm-celeba.pt.*download"):
+        DiME().setup(ctx("celeba"), Brightness(), "cpu")
+    with pytest.raises(FileNotFoundError, match="ddpm-chestmnist.pt.*train_ddpm"):
+        DiME().setup(ctx("chestmnist"), Brightness(), "cpu")
+
+
+def test_grayscale_counterfactuals_from_a_one_channel_checkpoint(monkeypatch):
+    """The UNet takes its channels from the checkpoint, so a ChestMNIST DDPM gives 1-channel CFs."""
+    method = tiny_dime(monkeypatch, n_channels=1)
+    assert method._model.in_channels == 1
+    x = bright_images(n_channels=1)
+    cfs, _ = method.generate_batch(x)
+    assert cfs.shape == x.shape
+
+
+def test_perceptual_normalizer_turns_gray_into_three_channels():
+    """DiME's VGG input: ImageNet normalisation broadcasts a gray image to 3 channels, as a gray
+    image repeated 3 times would give. So the perceptual loss needs no change for ChestMNIST."""
+    from cf_methods.dime.core.sample_utils import Normalizer
+    normalizer = Normalizer(nn.Identity())
+    gray = torch.rand(2, 1, 8, 8) * 2 - 1
+    assert torch.allclose(normalizer(gray), normalizer(gray.repeat(1, 3, 1, 1)))
+
+
+# ---------------------------------------------------------------- DDPM training (train_ddpm.py)
+
+def test_ddpm_for_grayscale_trains_and_samples():
+    """A 1-channel DDPM of DiME's layout: finite hybrid loss, a gradient step, EMA, and samples."""
+    import copy
+
+    from cf_methods.dime.ddpm import build_ddpm
+    from cf_methods.dime.train_ddpm import training_step, update_ema
+    torch.manual_seed(0)
+    model, diffusion = build_ddpm(1, TINY)
+    losses = training_step(model, diffusion, torch.rand(2, 1, 32, 32) * 2 - 1)
+    assert set(losses) == {"loss", "mse", "vb"} and torch.isfinite(losses["loss"])
+    ema = copy.deepcopy(model)
+    losses["loss"].backward()
+    torch.optim.AdamW(model.parameters(), lr=1e-3).step()
+    update_ema(ema, model, rate=0.5)
+    first = lambda m: next(m.parameters())
+    assert not torch.equal(first(ema), first(model))
+    _, sampler = build_ddpm(1, TINY, timestep_respacing="5")
+    assert sampler.p_sample_loop(ema, (2, 1, 32, 32), device="cpu").shape == (2, 1, 32, 32)
+
+
+def test_ddpm_with_three_channels_matches_dimes_model():
+    """build_ddpm(3) has the state-dict layout of guided-diffusion's create_model, so DiME's
+    checkpoints load into it."""
+    from cf_methods.dime.core.script_util import create_model
+    from cf_methods.dime.ddpm import build_ddpm, input_channels
+    ours, _ = build_ddpm(3, TINY)
+    keys = ("image_size", "num_channels", "num_res_blocks", "channel_mult", "learn_sigma", "attention_resolutions",
+            "num_heads", "use_scale_shift_norm", "resblock_updown")
+    theirs = create_model(**{k: TINY[k] for k in keys})
+    ours.load_state_dict(theirs.state_dict())  # strict: raises on any difference
+    assert input_channels(theirs.state_dict()) == 3

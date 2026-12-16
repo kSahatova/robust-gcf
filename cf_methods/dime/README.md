@@ -2,8 +2,8 @@
 
 Counterfactuals by classifier-guided diffusion (Jeanneret, Simon and Jurie, ACCV 2022), from
 [github.com/guillaumejs2403/DiME](https://github.com/guillaumejs2403/DiME), commit
-`3267bbfb383dc8cfe6760d77b61d9d154b03c46b`. CelebA only: DiME provides no diffusion model for
-ChestMNIST.
+`3267bbfb383dc8cfe6760d77b61d9d154b03c46b`. CelebA with DiME's released DDPM; ChestMNIST with a
+DDPM of the same architecture that we train (`train_ddpm.py`), as DiME provides none.
 
 ## Files
 
@@ -11,6 +11,8 @@ ChestMNIST.
 |---|---|
 | `core/` | DiME's `core/`, vendored unchanged (MIT; see `LICENSE` and `core/LICENSE`, OpenAI's guided-diffusion) |
 | `wrapper.py` | **ours**: the `CFMethod`, a port of the CF loop in DiME's `main.py` |
+| `ddpm.py` | **ours**: DiME's UNet and diffusion for any number of image channels |
+| `train_ddpm.py` | **ours**: trains that DDPM on a cache (ChestMNIST) |
 
 Only the files the CF loop needs were copied:
 - `__init__`, `gaussian_diffusion`, `respace`, `unet`, `nn`, `fp16_util`, `logger`, `losses`, `script_util`, `sample_utils`.
@@ -32,11 +34,37 @@ The perceptual loss uses torchvision's ImageNet VGG-19, which downloads on first
 DiME's CelebA preprocessing (resize, then center crop to 128) is our `center` crop, so the
 task caches feed it directly.
 
+### Training a DDPM for ChestMNIST
+
+DiME releases no ChestMNIST model, so `train_ddpm.py` (ours) trains one. It uses:
+- DiME's architecture with as many input channels as the cache (1 for ChestMNIST), so
+  `build_ddpm(3)` loads `ddpm-celeba.pt` strictly;
+- guided-diffusion's training recipe: uniform timesteps, the hybrid loss, AdamW lr 1e-4 and EMA 0.9999;
+- every train image of the task's cache, with no augmentation.
+
+```
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 100000 --bf16
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 200000 --bf16 --resume
+```
+
+Run files are written to `outputs/dime/chestmnist/`:
+- `checkpoint.pt`, `metrics.csv` and `train.log`;
+- EMA samples in `samples/`.
+
+The EMA weights are written to `outputs/dime/ddpm-chestmnist.pt`.
+
+The wrapper reads them from there. It takes the UNet's channels from the checkpoint, so
+ChestMNIST CFs are 1-channel like the cache and M0's input. The VGG-19 perceptual loss gets the gray
+image through DiME's `Normalizer`, whose 3-channel ImageNet mean broadcasts it to 3 channels, the
+same as repeating it. DiME's CF settings (`start_step`, `classifier_scales`, the loss weights) were
+tuned for CelebA and are not yet checked on ChestMNIST.
+
 ## Generate
 
 ```
 python scripts/generate_cfs.py --method dime --task celeba_smiling
 python scripts/generate_cfs.py --method dime --task celeba_smiling --method-config start_step=40 classifier_scales=[8,10]
+python scripts/generate_cfs.py --method dime --task chestmnist_effusion      # after train_ddpm.py
 ```
 
 | setting | default (DiME's README) | meaning |
