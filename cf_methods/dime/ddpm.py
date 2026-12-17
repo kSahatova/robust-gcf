@@ -6,15 +6,25 @@ guided-diffusion's `create_model` always builds a 3-channel UNet, so the UNet is
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from cf_methods.dime.core.script_util import create_gaussian_diffusion
 from cf_methods.dime.core.unet import UNetModel
 
-DDPM_WEIGHTS = {  # in {outputs_root}/dime/
-    "celeba": "ddpm-celeba.pt",          # DiME's release (README.md)
-    "chestmnist": "ddpm-chestmnist.pt",  # ours: python -m cf_methods.dime.train_ddpm
-}
+RELEASED_WEIGHTS = {"celeba": "ddpm-celeba.pt"}  # DiME's release (README.md), in {outputs_root}/dime/
+
+
+def trained_dir(ctx) -> Path:
+    """Where the DDPM we train for a task (train_ddpm.py) is stored, as for COIN and HVAE."""
+    return ctx.outputs_root / "dime" / ctx.name / ctx.variant
+
+
+def weights_path(ctx) -> Path:
+    """The DDPM weights DiME uses for a task: DiME's release, shared by the dataset's tasks, or ours."""
+    if ctx.dataset in RELEASED_WEIGHTS:
+        return ctx.outputs_root / "dime" / RELEASED_WEIGHTS[ctx.dataset]
+    return trained_dir(ctx) / "ddpm.pt"
 
 # DiME's README / test.sh (MODEL_FLAGS)
 MODEL_FLAGS = dict(image_size=128, attention_resolutions="32,16,8", class_cond=False, diffusion_steps=500,
@@ -47,4 +57,9 @@ def build_ddpm(n_channels: int, flags: Optional[dict] = None, timestep_respacing
 
 def input_channels(state_dict: dict) -> int:
     """Image channels of a DDPM state dict (from its first convolution)."""
+    if "input_blocks.0.0.weight" not in state_dict:
+        hint = ("a training checkpoint, not the weights: export them with "
+                "`python -m cf_methods.dime.train_ddpm --task <task> --export ema` (or model)"
+                if "ema" in state_dict else f"keys start with {list(state_dict)[:3]}")
+        raise ValueError(f"not a DDPM state dict: {hint}")
     return int(state_dict["input_blocks.0.0.weight"].shape[1])

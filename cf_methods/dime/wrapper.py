@@ -13,15 +13,14 @@ Changes for this pipeline:
   * the target is always the negative class (CFs go positive -> negative), not 1 - prediction;
   * fp16 only on CUDA.
 
-Needs {outputs_root}/dime/ddpm-{dataset}.pt: DiME's ddpm-celeba.pt, or one trained by train_ddpm.py
-(ChestMNIST). The UNet has as many channels as the checkpoint (1 for ChestMNIST, see ddpm.py).
+Needs a DDPM (`weights_path` in ddpm.py): DiME's {outputs_root}/dime/ddpm-celeba.pt for CelebA, or for
+other datasets (ChestMNIST) ours, {outputs_root}/dime/{task}/{variant}/ddpm.pt from train_ddpm.py. The UNet has as many channels as the checkpoint (1 for ChestMNIST, see ddpm.py).
 Grayscale needs no change elsewhere: M0 takes it directly, and the VGG-19 of the perceptual loss gets
 it through DiME's `Normalizer`, whose 3-channel ImageNet mean broadcasts it to 3 channels.
 The vendored code is in core/ (DiME and OpenAI's guided-diffusion, MIT: LICENSE, core/LICENSE).
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Sequence
 
 import torch
@@ -29,20 +28,12 @@ from torch import nn
 
 from cf_methods.dime.core.sample_utils import (PerceptualLoss, clean_class_cond_fn, dist_cond_fn,
                                                get_DiME_iterative_sampling)
-from cf_methods.dime.ddpm import DDPM_WEIGHTS, MODEL_FLAGS, build_ddpm, input_channels
+from cf_methods.dime.ddpm import MODEL_FLAGS, build_ddpm, input_channels, weights_path
 from robust_gcf.cf.base import CFMethod
-from robust_gcf.core.task import TaskContext
 
 
 def build_method(**settings) -> "DiME":
     return DiME(**settings)
-
-
-def weights_path(ctx: TaskContext) -> Path:
-    """The DDPM weights, shared by all targets of the dataset."""
-    if ctx.dataset not in DDPM_WEIGHTS:
-        raise NotImplementedError(f"DiME has no diffusion model for {ctx.dataset}")
-    return ctx.outputs_root / "dime" / DDPM_WEIGHTS[ctx.dataset]
 
 
 class FlatLogit(nn.Module):
@@ -87,7 +78,8 @@ class DiME(CFMethod):
         weights = weights_path(ctx)
         if not weights.exists():
             how = ("download it" if ctx.dataset == "celeba"
-                   else f"train it: python -m cf_methods.dime.train_ddpm --task {ctx.name}")
+                   else f"train it with python -m cf_methods.dime.train_ddpm --task {ctx.name}, "
+                        f"or take a stopped run's weights with --export ema (or model)")
             raise FileNotFoundError(f"{weights} does not exist; {how} (see cf_methods/dime/README.md)")
         self.load_models(torch.load(weights, map_location="cpu", weights_only=True), classifier, device)
 

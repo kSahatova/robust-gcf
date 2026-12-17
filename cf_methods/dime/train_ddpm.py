@@ -3,8 +3,8 @@
     python -m cf_methods.dime.train_ddpm --task chestmnist_effusion
     python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --max-steps 200000 --resume
 
-The DDPM is unconditional and shared by every target of the dataset; --task picks the cache and,
-with --balanced, the label to balance.
+The DDPM is unconditional; --task picks the cache, the label to balance (--balanced) and where the
+weights go, so each task (and classifier variant, as for COIN and HVAE) has its own copy.
 
 Model: DiME's CelebA architecture (`MODEL_FLAGS` in ddpm.py: 128 px, 128 channels, attention at
 32, 16 and 8 px, 500 linear-schedule steps, learned variances) with as many input channels as the
@@ -18,19 +18,22 @@ would mirror the chest anatomy). Data, as for COIN:
                  17.9% of the labelled ChestMNIST train images) as negatives. The DDPM then depends
                  on the task: run_settings.json records which.
 
-Output: outputs/dime/{dataset}/
+Output: the run in outputs/dime/{dataset}/
     checkpoint.pt         model, EMA, optimizer and step (continue with --resume)
     run_settings.json     settings of the run (a resumed run must use the same ones)
     metrics.csv           step, mean loss, mse and vb over the last --log-every steps
     samples/stepNNNNNNN.png  EMA samples (DDPM, respaced to --sample-steps)
     train.log             the stages of every run (appended)
-and, at the end, the EMA weights where the wrapper reads them: outputs/dime/ddpm-{dataset}.pt.
+and the weights DiME uses in outputs/dime/{task}/{variant}/
+    ddpm.pt               the EMA weights at --max-steps, or those --export takes from checkpoint.pt
+    config.json           which weights (ema or model), the step and the run they come from
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import csv
+import json
 import logging
 import time
 from itertools import count
@@ -40,7 +43,7 @@ import torch
 from tqdm.auto import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from cf_methods.dime.ddpm import DDPM_WEIGHTS, MODEL_FLAGS, build_ddpm
+from cf_methods.dime.ddpm import MODEL_FLAGS, build_ddpm, trained_dir
 from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task, pick_device
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
@@ -48,8 +51,8 @@ from robust_gcf.training.utils import check_resume_settings
 
 log = logging.getLogger(__name__)
 # settings that may change when resuming: the run's length and where and how it runs
-RESUMABLE = ("max_steps", "resume", "overwrite", "num_workers", "device", "outputs_root", "out_dir", "data_root",
-             "log_every", "save_every", "sample_every", "n_samples", "sample_steps", "no_progress")
+RESUMABLE = ("max_steps", "resume", "overwrite", "export", "variant", "num_workers", "device", "outputs_root", "out_dir",
+             "data_root", "log_every", "save_every", "sample_every", "n_samples", "sample_steps", "no_progress")
 
 
 def training_step(model, diffusion, x: torch.Tensor, precision: torch.dtype | None = None) -> dict:
@@ -84,14 +87,42 @@ def batches(loader):
             yield batch["image"] * 2 - 1  # the cache's [0, 1] -> [-1, 1]
 
 
+def save_weights(state_dict: dict, final: Path, info: dict) -> Path:
+    """The weights DiME loads (`final`, ddpm.pt) and, next to them, config.json saying where they come from."""
+    final.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(state_dict, final)
+    (final.parent / "config.json").write_text(json.dumps(info, indent=2))
+    return final
+
+
+def export_weights(checkpoint: Path, final: Path, which: str = "ema", overwrite: bool = False,
+                   info: dict | None = None) -> Path:
+    """Write the `which` weights ("ema" or "model") of a training checkpoint where the wrapper reads them,
+    e.g. to use a run stopped before --max-steps. Early in training (tens of thousands of steps) the EMA
+    still holds much of the random initialization (0.9999^20000 = 13.5%), so "model" can be the better choice."""
+    if not checkpoint.exists():
+        raise FileNotFoundError(f"{checkpoint} does not exist")
+    if final.exists() and not overwrite:
+        raise FileExistsError(f"{final} exists; pass --overwrite to replace it")
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    save_weights(state[which], final, {**(info or {}), "weights": which, "step": state["step"],
+                                       "checkpoint": checkpoint.as_posix()})
+    print(f"{which} weights at step {state['step']} of {checkpoint} saved to {final}")
+    return final
+
+
 def train(args) -> Path:
-    ctx = load_task(args.task, args.outputs_root, args.data_root)  # the cache (and crop) M0 and the CFs use
+    # the cache (and crop) M0 and the CFs use
+    ctx = load_task(args.task, args.outputs_root, args.data_root, variant=args.variant)
     if args.out_dir:  # a trial run keeps everything, the weights included, in its own folder
         out = Path(args.out_dir)
-        final = out / DDPM_WEIGHTS[ctx.dataset]
+        final = out / "ddpm.pt"
     else:
         out = Path(args.outputs_root) / "dime" / ctx.dataset
-        final = Path(args.outputs_root) / "dime" / DDPM_WEIGHTS[ctx.dataset]
+        final = trained_dir(ctx) / "ddpm.pt"
+    info = {"task": ctx.name, "variant": ctx.variant, "run": out.as_posix()}  # settings: the run's run_settings.json
+    if args.export:
+        return export_weights(out / "checkpoint.pt", final, args.export, args.overwrite, info)
     if final.exists() and not (args.overwrite or args.resume):
         raise FileExistsError(f"{final} exists; pass --resume to train it further or --overwrite to restart")
     checkpoint = out / "checkpoint.pt"
@@ -175,7 +206,8 @@ def train(args) -> Path:
             if args.sample_every and step % args.sample_every == 0:
                 save_samples(ema, n_channels, args, step, out, device)
 
-    torch.save(ema.state_dict(), final)
+    save_weights(ema.state_dict(), final,
+                 {**info, "weights": "ema", "step": step, "checkpoint": checkpoint.as_posix()})
     log.info(f"done in {minutes(started)} at step {step}: EMA weights saved to {final}")
     return final
 
@@ -183,6 +215,7 @@ def train(args) -> Path:
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--task", default="chestmnist_effusion", help="any task of the dataset (picks the cache)")
+    ap.add_argument("--variant", default="m0", help="classifier variant: the weights go to dime/{task}/{variant}")
     ap.add_argument("--max-steps", type=int, default=100_000, help="optimizer steps in total (resume adds up)")
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--lr", type=float, default=1e-4, help="guided-diffusion's default")
@@ -201,6 +234,8 @@ def parse_args(argv=None):
     ap.add_argument("--device", default=None)
     ap.add_argument("--resume", action="store_true", help="continue from checkpoint.pt")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--export", choices=["ema", "model"], default=None,
+                    help="no training: write these weights of checkpoint.pt where DiME reads them")
     ap.add_argument("--outputs-root", default="outputs")
     ap.add_argument("--out-dir", default=None,
                     help="folder for a trial run, weights included (default outputs/dime/{dataset})")

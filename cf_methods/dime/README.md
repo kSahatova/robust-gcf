@@ -25,7 +25,7 @@ Not copied:
 ## Setup
 
 Download `ddpm-celeba.pt` from [huggingface.co/guillaumejs2403/DiME](https://huggingface.co/guillaumejs2403/DiME)
-to `{data_root}/pretrained/dime/ddpm-celeba.pt`. Its architecture is DiME's `MODEL_FLAGS`:
+to `outputs/dime/ddpm-celeba.pt`, shared by the CelebA tasks. Its architecture is DiME's `MODEL_FLAGS`:
 - 128 px, 128 channels, attention at resolutions 32, 16 and 8, 4 heads;
 - 500 diffusion steps, respaced to 200 for sampling.
 
@@ -53,7 +53,20 @@ Run files are written to `outputs/dime/chestmnist/`:
 - `checkpoint.pt`, `metrics.csv` and `train.log`;
 - EMA samples in `samples/`.
 
-The EMA weights are written to `outputs/dime/ddpm-chestmnist.pt`.
+The weights DiME uses are stored per task and classifier variant, as for COIN and HVAE, in
+`outputs/dime/chestmnist_effusion/m0/`:
+- `ddpm.pt`: the EMA weights, written when the run reaches `--max-steps`;
+- `config.json`: which weights (`ema` or `model`), the step, and the run they come from.
+
+To use a run stopped earlier, export the weights of its `checkpoint.pt` there:
+
+```
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --export ema     # or: --export model
+python -m cf_methods.dime.train_ddpm --task chestmnist_effusion --export ema --overwrite  # replace them
+```
+
+Early in training, prefer `model`: the EMA (rate 0.9999) still holds 13.5% of the random
+initialization after 20,000 steps and 5% after 30,000.
 
 The wrapper reads them from there. It takes the UNet's channels from the checkpoint, so
 ChestMNIST CFs are 1-channel like the cache and M0's input. The VGG-19 perceptual loss gets the gray

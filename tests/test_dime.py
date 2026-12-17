@@ -1,4 +1,5 @@
 """DiME on a tiny random UNet with a brightness classifier (CPU, no checkpoint or VGG download)."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -72,14 +73,13 @@ def test_settings_are_checked_and_found_by_name():
         DiME(classifier_scales=[])
 
 
-def test_setup_needs_a_known_dataset_and_its_checkpoint(tmp_path):
+def test_setup_needs_the_released_or_the_trained_ddpm(tmp_path):
+    """CelebA: DiME's release, shared by the tasks; other datasets: ours, in dime/{task}/{variant}/."""
     def ctx(dataset):
-        return SimpleNamespace(dataset=dataset, name=f"{dataset}_task", outputs_root=tmp_path)
-    with pytest.raises(NotImplementedError):
-        DiME().setup(ctx("mnist"), Brightness(), "cpu")
+        return SimpleNamespace(dataset=dataset, name=f"{dataset}_task", variant="m0", outputs_root=tmp_path)
     with pytest.raises(FileNotFoundError, match="ddpm-celeba.pt.*download"):
         DiME().setup(ctx("celeba"), Brightness(), "cpu")
-    with pytest.raises(FileNotFoundError, match="ddpm-chestmnist.pt.*train_ddpm"):
+    with pytest.raises(FileNotFoundError, match=r"chestmnist_task.m0.ddpm\.pt.*train_ddpm.*--export"):
         DiME().setup(ctx("chestmnist"), Brightness(), "cpu")
 
 
@@ -168,9 +168,34 @@ def test_train_ddpm_runs_natural_and_balanced(celeba_root, tmp_path, monkeypatch
             "--batch-size", "2", "--num-workers", "0", "--device", "cpu", "--log-every", "1",
             "--sample-every", "0"] + (["--balanced"] if balanced else [])
     final = train_ddpm.main([*args, "--max-steps", "2"])
-    assert final.exists() and samplers == ["WeightedRandomSampler" if balanced else "RandomSampler"]
-    train_log = (final.parent / "celeba" / "train.log").read_text(encoding="utf-8")
+    assert final == outputs_root / "dime" / "celeba_smiling" / "m0" / "ddpm.pt" and final.exists()
+    assert json.loads((final.parent / "config.json").read_text())["step"] == 2
+    assert samplers == ["WeightedRandomSampler" if balanced else "RandomSampler"]
+    train_log = (outputs_root / "dime" / "celeba" / "train.log").read_text(encoding="utf-8")
     assert ("class-balanced by celeba_smiling" in train_log) == balanced
     switched = [a for a in args if a != "--balanced"] + ([] if balanced else ["--balanced"])
     with pytest.raises(ValueError, match="balanced"):
         train_ddpm.main([*switched, "--max-steps", "3", "--resume"])
+
+
+def test_export_writes_the_chosen_weights_of_a_checkpoint(tmp_path):
+    """--export: a stopped run's EMA or model weights become the file the wrapper loads."""
+    from cf_methods.dime.train_ddpm import export_weights
+
+    checkpoint, final = tmp_path / "checkpoint.pt", tmp_path / "chestmnist_effusion" / "m0" / "ddpm.pt"
+    torch.save({"model": {"w": torch.ones(2)}, "ema": {"w": torch.zeros(2)}, "optimizer": {}, "step": 7}, checkpoint)
+    export_weights(checkpoint, final, "model")
+    assert torch.equal(torch.load(final, weights_only=True)["w"], torch.ones(2))
+    assert json.loads((final.parent / "config.json").read_text()) == {
+        "weights": "model", "step": 7, "checkpoint": checkpoint.as_posix()}
+    with pytest.raises(FileExistsError):
+        export_weights(checkpoint, final, "ema")
+    export_weights(checkpoint, final, "ema", overwrite=True)
+    assert torch.equal(torch.load(final, weights_only=True)["w"], torch.zeros(2))
+
+
+def test_a_training_checkpoint_is_refused_with_a_hint():
+    from cf_methods.dime.ddpm import input_channels
+
+    with pytest.raises(ValueError, match="--export"):
+        input_channels({"model": {}, "ema": {}, "optimizer": {}, "step": 7})
