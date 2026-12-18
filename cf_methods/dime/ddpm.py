@@ -12,19 +12,12 @@ from typing import Optional
 from cf_methods.dime.core.script_util import create_gaussian_diffusion
 from cf_methods.dime.core.unet import UNetModel
 
-RELEASED_WEIGHTS = {"celeba": "ddpm-celeba.pt"}  # DiME's release (README.md), in {outputs_root}/dime/
-
-
-def trained_dir(ctx) -> Path:
-    """Where the DDPM we train for a task (train_ddpm.py) is stored, as for COIN and HVAE."""
-    return ctx.outputs_root / "dime" / ctx.name / ctx.variant
-
 
 def weights_path(ctx) -> Path:
-    """The DDPM weights DiME uses for a task: DiME's release, shared by the dataset's tasks, or ours."""
-    if ctx.dataset in RELEASED_WEIGHTS:
-        return ctx.outputs_root / "dime" / RELEASED_WEIGHTS[ctx.dataset]
-    return trained_dir(ctx) / "ddpm.pt"
+    """The DDPM weights DiME uses for a task and classifier variant, as for COIN and HVAE:
+    DiME's released ones for CelebA, or those train_ddpm.py writes (README.md)."""
+    return ctx.outputs_root / "dime" / ctx.name / ctx.variant / "ddpm.pt"
+
 
 # DiME's README / test.sh (MODEL_FLAGS)
 MODEL_FLAGS = dict(image_size=128, attention_resolutions="32,16,8", class_cond=False, diffusion_steps=500,

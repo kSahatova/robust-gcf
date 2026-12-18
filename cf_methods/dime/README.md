@@ -25,7 +25,9 @@ Not copied:
 ## Setup
 
 Download `ddpm-celeba.pt` from [huggingface.co/guillaumejs2403/DiME](https://huggingface.co/guillaumejs2403/DiME)
-to `outputs/dime/ddpm-celeba.pt`, shared by the CelebA tasks. Its architecture is DiME's `MODEL_FLAGS`:
+and save it as `outputs/dime/celeba_smiling/m0/ddpm.pt`: every task's DDPM is read from
+`outputs/dime/{task}/{variant}/ddpm.pt`, whether released or trained by us. Its architecture is
+DiME's `MODEL_FLAGS`:
 - 128 px, 128 channels, attention at resolutions 32, 16 and 8, 4 heads;
 - 500 diffusion steps, respaced to 200 for sampling.
 
@@ -38,7 +40,7 @@ task caches feed it directly.
 
 DiME releases no ChestMNIST model, so `train_ddpm.py` (ours) trains one. It uses:
 - DiME's architecture with as many input channels as the cache (1 for ChestMNIST), so
-  `build_ddpm(3)` loads `ddpm-celeba.pt` strictly;
+  `build_ddpm(3)` loads DiME's `ddpm-celeba.pt` strictly;
 - guided-diffusion's training recipe: uniform timesteps, the hybrid loss, AdamW lr 1e-4 and EMA 0.9999;
 - every train image of the task's cache, with no augmentation; or, with `--balanced`, the task's
   labelled train images drawn class-balanced by its label (as COIN's `--balanced`). Effusion is 17.9%

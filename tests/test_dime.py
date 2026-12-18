@@ -73,14 +73,12 @@ def test_settings_are_checked_and_found_by_name():
         DiME(classifier_scales=[])
 
 
-def test_setup_needs_the_released_or_the_trained_ddpm(tmp_path):
-    """CelebA: DiME's release, shared by the tasks; other datasets: ours, in dime/{task}/{variant}/."""
-    def ctx(dataset):
-        return SimpleNamespace(dataset=dataset, name=f"{dataset}_task", variant="m0", outputs_root=tmp_path)
-    with pytest.raises(FileNotFoundError, match="ddpm-celeba.pt.*download"):
-        DiME().setup(ctx("celeba"), Brightness(), "cpu")
-    with pytest.raises(FileNotFoundError, match=r"chestmnist_task.m0.ddpm\.pt.*train_ddpm.*--export"):
-        DiME().setup(ctx("chestmnist"), Brightness(), "cpu")
+@pytest.mark.parametrize("dataset", ["celeba", "chestmnist"])
+def test_setup_reads_the_ddpm_of_the_task_and_variant(tmp_path, dataset):
+    """Released (CelebA) and trained (ChestMNIST) weights are read from the same place."""
+    ctx = SimpleNamespace(dataset=dataset, name=f"{dataset}_task", variant="m0", outputs_root=tmp_path)
+    with pytest.raises(FileNotFoundError, match=rf"{dataset}_task.m0.ddpm\.pt.*ddpm-celeba.pt.*train_ddpm.*--export"):
+        DiME().setup(ctx, Brightness(), "cpu")
 
 
 def test_grayscale_counterfactuals_from_a_one_channel_checkpoint(monkeypatch):

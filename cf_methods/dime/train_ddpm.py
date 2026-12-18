@@ -43,7 +43,7 @@ import torch
 from tqdm.auto import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from cf_methods.dime.ddpm import MODEL_FLAGS, build_ddpm, trained_dir
+from cf_methods.dime.ddpm import MODEL_FLAGS, build_ddpm, weights_path
 from robust_gcf.core.logs import minutes, setup_logging
 from robust_gcf.core.task import load_task, pick_device
 from robust_gcf.training.lit_datamodule import BinaryTargetDataModule, ImageDataModule
@@ -119,7 +119,7 @@ def train(args) -> Path:
         final = out / "ddpm.pt"
     else:
         out = Path(args.outputs_root) / "dime" / ctx.dataset
-        final = trained_dir(ctx) / "ddpm.pt"
+        final = weights_path(ctx)
     info = {"task": ctx.name, "variant": ctx.variant, "run": out.as_posix()}  # settings: the run's run_settings.json
     if args.export:
         return export_weights(out / "checkpoint.pt", final, args.export, args.overwrite, info)
