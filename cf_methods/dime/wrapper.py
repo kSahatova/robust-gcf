@@ -13,12 +13,15 @@ Changes for this pipeline:
   * the target is always the negative class (CFs go positive -> negative), not 1 - prediction;
   * fp16 only on CUDA.
 
-Needs {outputs_root}/dime/ddpm-celeba.pt (see README.md). CelebA only.
+Needs a DDPM, {outputs_root}/dime/{task}/{variant}/ddpm.pt (`weights_path` in ddpm.py): DiME's released
+weights for CelebA, ours from train_ddpm.py for ChestMNIST. The UNet has as many channels as the
+checkpoint (3 for CelebA, 1 for ChestMNIST).
+Grayscale needs no change elsewhere: M0 takes it directly, and the VGG-19 of the perceptual loss gets
+it through DiME's `Normalizer`, whose 3-channel ImageNet mean broadcasts it to 3 channels.
 The vendored code is in core/ (DiME and OpenAI's guided-diffusion, MIT: LICENSE, core/LICENSE).
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Sequence
 
 import torch
@@ -26,30 +29,12 @@ from torch import nn
 
 from cf_methods.dime.core.sample_utils import (PerceptualLoss, clean_class_cond_fn, dist_cond_fn,
                                                get_DiME_iterative_sampling)
-from cf_methods.dime.core.script_util import create_model_and_diffusion, model_and_diffusion_defaults
+from cf_methods.dime.ddpm import MODEL_FLAGS, build_ddpm, input_channels, weights_path
 from robust_gcf.cf.base import CFMethod
-from robust_gcf.core.task import TaskContext
-
-DDPM_WEIGHTS = {
-    "celeba": "ddpm-celeba.pt",
-    "chestmnist": "ddpm-chestmnist.pt",
-}
-
-# DiME's README / test.sh (MODEL_FLAGS and SAMPLE_FLAGS)
-MODEL_FLAGS = dict(image_size=128, attention_resolutions="32,16,8", class_cond=False, diffusion_steps=500,
-                   learn_sigma=True, noise_schedule="linear", num_channels=128, num_heads=4, num_res_blocks=2,
-                   resblock_updown=True, use_scale_shift_norm=True)
 
 
 def build_method(**settings) -> "DiME":
     return DiME(**settings)
-
-
-def weights_path(ctx: TaskContext) -> Path:
-    """The DDPM weights, shared by all targets of the dataset."""
-    if ctx.dataset != "celeba":
-            raise NotImplementedError(f"DiME has no diffusion model for {ctx.dataset}")
-    return ctx.outputs_root / "dime" / DDPM_WEIGHTS[ctx.dataset]
 
 
 class FlatLogit(nn.Module):
@@ -93,14 +78,16 @@ class DiME(CFMethod):
         super().setup(ctx, classifier, device)
         weights = weights_path(ctx)
         if not weights.exists():
-            raise FileNotFoundError(f"{weights} does not exist; download ddpm-celeba.pt "
-                                    f"(see cf_methods/dime/README.md)")
+            raise FileNotFoundError(
+                f"{weights} does not exist: for CelebA save DiME's released ddpm-celeba.pt there; otherwise train it with "
+                f"python -m cf_methods.dime.train_ddpm --task {ctx.name}, or take a stopped run's weights with "
+                f"--export ema (or model). See cf_methods/dime/README.md")
         self.load_models(torch.load(weights, map_location="cpu", weights_only=True), classifier, device)
 
     def load_models(self, state_dict, classifier, device) -> None:
         """Everything but reading the checkpoint (tests pass a small random model's state)."""
         use_fp16 = torch.device(device).type == "cuda"
-        self._model, self._diffusion = self.create_model(use_fp16=use_fp16)
+        self._model, self._diffusion = self.create_model(input_channels(state_dict), use_fp16=use_fp16)
         self._model.load_state_dict(state_dict)
         self._model.to(device).eval()
         if use_fp16:
@@ -113,10 +100,9 @@ class DiME(CFMethod):
             self._perceptual = PerceptualLoss(layer=self.perceptual_layer, c=self.perceptual_weight).to(device).eval()
         self._sample = get_DiME_iterative_sampling(use_sampling=self.use_sampling_on_x_t)
 
-    def create_model(self, use_fp16: bool = False, **overrides):
-        flags = {**model_and_diffusion_defaults(), **MODEL_FLAGS, "use_fp16": use_fp16,
-                 "timestep_respacing": str(self.timestep_respacing), **overrides}
-        return create_model_and_diffusion(**flags)
+    def create_model(self, n_channels: int = 3, use_fp16: bool = False):
+        """(UNet, diffusion respaced to `timestep_respacing`) of MODEL_FLAGS."""
+        return build_ddpm(n_channels, MODEL_FLAGS, str(self.timestep_respacing), use_fp16=use_fp16)
 
     def _model_fn(self, x, t, y=None):
         return self._model(x, t, None)  # unconditional DDPM (class_cond False)
